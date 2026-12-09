@@ -1,0 +1,542 @@
+---
+title: "Assessing the Reproducibility of Single-Cell Clustering Through Negative Binomial Count Splitting"
+subtitle: "Project 8 -- An application to 10x Genomics PBMC scRNA-seq data"
+author: "Sveva Maria Bresolin, Lorenzo Di Palma, Davide Pio Formato"
+date: "Computational Biostatistics and Bioinformatics"
+output:
+  pdf_document:
+    number_sections: true
+    fig_caption: true
+fontsize: 11pt
+geometry: margin=2.3cm
+---
+
+```{r setup, include=FALSE}
+# =====================================================================
+# IMPOSTAZIONI:
+# =====================================================================
+dev         <- TRUE   # TRUE = prova veloce | FALSE = analisi finale per il report
+report_mode <- TRUE   # TRUE = PDF del report | FALSE = PDF con codice (stile lab)
+
+main_dataset   <- "pbmc6k"   # dataset principale
+second_dataset <- "pbmc4k"   # dataset di confronto
+run_second     <- TRUE       # FALSE = salta pbmc4k (piu' veloce)
+epsilon        <- 0.5        # frazione di informazione nel fold 1 (split 50/50)
+n_pcs          <- 10         # componenti principali usate dal k-means
+hvg_prop       <- 0.1        # top 10% geni altamente variabili
+min_cells_prop <- 0.01       # gene tenuto se > 0 in almeno l'1% delle cellule
+
+if (dev) {
+  n_dev_cells <- 1000        # sottocampione di cellule per dataset
+  n_seeds     <- 2           # ripetizioni del count splitting
+  K_values    <- c(3, 6)     # numeri di cluster
+  norm_method <- "library"   # normalizzazione veloce
+  n_sim_cells <- 500         # cellule nella simulazione nulla
+  n_sim_seeds <- 2           # repliche della simulazione nulla
+} else {
+  n_dev_cells <- NA
+  n_seeds     <- 10
+  K_values    <- c(3, 4, 5, 6)
+  norm_method <- "deconvolution"   # Lab 5-6
+  n_sim_cells <- 2000
+  n_sim_seeds <- 5
+}
+
+# Opzioni dei chunk.
+knitr::opts_chunk$set(cache = FALSE, error = FALSE, message = FALSE,
+                      warning = FALSE, collapse = TRUE, fig.align = "center",
+                      echo     = !report_mode,
+                      results  = if (report_mode) "hide" else "markup",
+                      fig.show = if (report_mode) "hide" else "asis",
+                      fig.width = 7, fig.height = 4, out.width = "85%",
+                      # cache: cartelle separate per dev/finale, e cache
+                      # rifatta se cambia un'impostazione qui sopra
+                      autodep = TRUE,
+                      cache.path = if (dev) "cache_dev/" else "cache_final/",
+                      cache.extra = list(main_dataset, second_dataset, run_second,
+                                         epsilon, n_pcs, hvg_prop, min_cells_prop,
+                                         n_dev_cells, n_seeds, K_values,
+                                         norm_method, n_sim_cells, n_sim_seeds))
+```
+
+```{r packages}
+# Installazione Librerie:
+# BiocManager::install(c("TENxPBMCData", "SingleCellExperiment", "scater",
+#                       "scuttle", "scran", "edgeR", "EnsDb.Hsapiens.v86",
+#                        "SingleR", "celldex"))
+# install.packages(c("mclust", "pheatmap", "ggplot2"))
+# install.packages("countsplit")                      
+
+library(TENxPBMCData)          
+library(SingleCellExperiment)  
+library(scuttle)               
+library(scater)                
+library(scran)                 
+library(edgeR)                 
+library(EnsDb.Hsapiens.v86)    
+library(mclust)                
+library(SingleR)               
+library(celldex)               
+library(pheatmap)              
+library(ggplot2)               
+library(countsplit)            
+```
+
+# Introduction
+
+Single-cell RNA sequencing (scRNA-seq) measures gene expression in thousands of individual cells. A crucial step of the analysis is to cluster cells and try to interpret the clusters as cell types or states. 
+Clustering in this framework is unsupervised, the “true” partition is unknown, and the question that arises is: **are the clusters reproducible, or do they reflect the particular realisation of noise in the observed counts?**
+
+Evaluating the clusters on the same data used to estimate them (*double dipping*) leads to  over-optimistic conclusions, and classical sample splitting does not solve the problem, since the cells in the test set must still be assigned to clusters using their own counts. 
+Count splitting (Neufeld et al. 2022) overcomes this by splitting the counts of each cell, rather than the cells themselves, into two independent matrices. 
+However, the Poisson version of this approach produces independent folds only if the counts are exactly Poisson distributed, and fails in the presence of overdispersion, which is common in scRNA-seq data. Neufeld et al. (2023) therefore proposed the **NBCS (negative binomial count splitting)**, which accounts for overdispersion: each count is split into two independent matrices with the same cells and genes, so that clustering can be performed separately on each matrix and the two partitions can therefore be compared.
+
+**Data.** We analyse two public PBMC datasets from 10x Genomics, available through the Bioconductor package `TENxPBMCData`: `r main_dataset` (main analysis) and `r second_dataset` (replication). [TODO: donors, chemistry and reference genome of each dataset, from the `TENxPBMCData` documentation.]
+
+**Aim.** We ask (i) how reproducible k-means clusters of PBMCs are under count splitting, (ii) whether accounting for overdispersion (NBCS versus Poisson count splitting, PCS) changes the conclusions, and (iii) how reproducibility depends on the number of clusters $K$.
+
+# Methods
+
+<!-- TODO (IT): ~1.5-2 pagine. Solo metodi statistici, niente codice. -->
+
+## Pre-processing and quality control
+
+Following the course laboratories, we computed per-cell QC metrics (library size, number of detected genes, percentage of mitochondrial counts) and removed cells that were outliers by more than 3 median absolute deviations. We retained genes with non-zero counts in at least `r 100 * min_cells_prop`% of the cells, since overdispersion cannot be estimated reliably for genes that are almost always zero. Count splitting is applied to these **raw UMI counts**; normalisation and log-transformation are applied only afterwards, separately within each fold.
+
+## Overdispersion
+
+We model the count of gene $j$ in cell $i$ as
+$$X_{ij} \sim \mathrm{NB}(\mu_{ij}, b_j), \qquad E(X_{ij}) = \mu_{ij}, \qquad \mathrm{Var}(X_{ij}) = \mu_{ij} + \frac{\mu_{ij}^2}{b_j},$$
+so that small $b_j$ means strong overdispersion and $b_j \to \infty$ recovers the Poisson model. We estimated the dispersion $\phi_j = 1/b_j$ with the empirical Bayes procedure of edgeR (`estimateDisp`), with an intercept-only design and library-size offsets, which shrinks gene-wise estimates towards a common mean-dispersion trend. As in the original article, the overdispersion is estimated on the full data, before splitting.
+
+## Count splitting
+
+Given $X_{ij}$, NBCS draws
+$$\left(X^{(1)}_{ij}, X^{(2)}_{ij}\right) \mid X_{ij} \sim \mathrm{DirMult}\left(X_{ij};\ \varepsilon_1 b_j,\ \varepsilon_2 b_j\right), \qquad \varepsilon_1 + \varepsilon_2 = 1,$$
+so that, if the model is correct, $X^{(1)}_{ij} \sim \mathrm{NB}(\varepsilon_1 \mu_{ij}, \varepsilon_1 b_j)$ and $X^{(2)}_{ij} \sim \mathrm{NB}(\varepsilon_2 \mu_{ij}, \varepsilon_2 b_j)$ are **independent**. PCS instead draws $X^{(1)}_{ij} \mid X_{ij} \sim \mathrm{Bin}(X_{ij}, \varepsilon_1)$; this gives independent folds only if the data are exactly Poisson. Under overdispersion,
+$$\mathrm{Cov}\left(X^{(1)}_{ij}, X^{(2)}_{ij}\right) = \varepsilon_1 \varepsilon_2 \frac{\mu_{ij}^2}{b_j} > 0,$$
+so the two folds share noise, and agreement between them can be spuriously high. We used $\varepsilon_1 = \varepsilon_2 = `r epsilon`$ and the implementation in the R package `countsplit`.
+
+## Clustering within each fold
+
+The same pipeline of the course laboratories was applied independently to each fold: `r if (norm_method == "deconvolution") "deconvolution size factors" else "library size factors"` and log-normalisation, selection of the top `r 100 * hvg_prop`% highly variable genes (`modelGeneVarByPoisson`), PCA with `r n_pcs` components and k-means (20 random starts) with $K \in \{`r paste(K_values, collapse = ", ")`\}$. [TODO: justify the range of $K$ using the cell types found in the exploratory analysis.]
+
+## Agreement between partitions
+
+The two partitions of the same cells are compared with the **adjusted Rand index** (ARI), which is invariant to label permutations, equals 1 for identical partitions and has expected value 0 under random labelling. We also report contingency tables between the partitions.
+
+## Design of the comparison
+
+For each dataset, each method (NBCS, PCS) and each $K$, the splitting was repeated with `r n_seeds` random seeds; ARIs are summarised by mean, standard deviation, median, minimum and maximum. To verify the motivation of the method, we also ran a **null simulation** without any cluster structure: $X_{ij} \sim \mathrm{NB}(\hat\mu_j, \hat b_j)$, with gene means and overdispersions estimated from `r main_dataset` and constant across `r n_sim_cells` cells (`r n_sim_seeds` replicates); here the overdispersion used for splitting is the true one. In this setting any agreement between folds is an artefact. Finally, we annotated cells in the full data with `SingleR` (Monaco reference) for descriptive purposes only.
+
+# Results
+
+<!-- TODO (IT): ~3 pagine. Commentare ogni figura in 2-4 frasi. -->
+
+## Data and quality control
+
+We load the data from `TENxPBMCData` (Lab 6) and compute the QC metrics (Lab 5-6). The same steps are applied to both datasets, so we collect them in two functions.
+
+```{r qc-functions, cache=TRUE}
+# [NOSTRA] Caricamento + metriche di QC (Lab 5-6). Le cellule non vengono
+# ancora rimosse: la colonna 'discard' indica quelle da scartare.
+qc_pbmc <- function(name) {
+  sce <- TENxPBMCData(name)                                    # Lab 6
+  # [NUOVA] as(..., "dgCMatrix"): matrice sparsa in memoria. Nel Lab 6 si
+  # usava as.matrix(), ma con tutte le cellule la matrice densa occuperebbe
+  # oltre 1 GB.
+  counts(sce) <- as(counts(sce), "dgCMatrix")
+  rownames(sce) <- rowData(sce)$ENSEMBL_ID
+  colnames(sce) <- paste0(name, "_", seq_len(ncol(sce)))
+
+  # Geni mitocondriali (Lab 6)
+  rowData(sce)$location <- mapIds(EnsDb.Hsapiens.v86,
+                                  keys = rowData(sce)$ENSEMBL_ID,
+                                  column = "SEQNAME", keytype = "GENEID")
+  stats <- perCellQCMetrics(sce,                                # Lab 5-6
+             subsets = list(Mito = which(rowData(sce)$location == "MT")))
+  # Outlier a 3 MAD su library size, geni rilevati e % mitocondriale (Lab 5)
+  reasons <- perCellQCFilters(stats, sub.fields = "subsets_Mito_percent")
+  colData(sce) <- cbind(colData(sce), stats)
+  sce$discard  <- reasons$discard
+  sce
+}
+
+# [NOSTRA] Rimozione delle cellule scartate e dei geni poco espressi
+filter_pbmc <- function(sce) {
+  sce <- sce[, !sce$discard]                                   # Lab 5-6
+  # Scelta nostra (nel Lab 6 si toglievano solo i geni con somma 0):
+  # geni con conteggi > 0 in almeno min_cells_prop delle cellule.
+  # Matrix::rowSums [NUOVA]: rowSums per matrici sparse.
+  keep <- Matrix::rowSums(counts(sce) > 0) >= ceiling(min_cells_prop * ncol(sce))
+  sce  <- sce[keep, ]
+  if (dev) {
+    # solo in modalita' prova: sottocampione di cellule, come nel Lab 6
+    set.seed(42)
+    sce <- sce[, sort(sample(ncol(sce), n_dev_cells))]
+    sce <- sce[Matrix::rowSums(counts(sce)) > 0, ]
+  }
+  sce
+}
+```
+
+```{r qc-main, cache=TRUE}
+pbmc_main_qc <- qc_pbmc(main_dataset)
+pbmc_main_qc
+table(pbmc_main_qc$discard)            # cellule da scartare
+```
+
+```{r qc-plots}
+# Grafici diagnostici del QC (Lab 5)
+plotColData(pbmc_main_qc, y = "sum", colour_by = "discard") + ggtitle("Total count")
+plotColData(pbmc_main_qc, y = "detected", colour_by = "discard") + ggtitle("Detected features")
+plotColData(pbmc_main_qc, y = "subsets_Mito_percent", colour_by = "discard") + ggtitle("Mito percent")
+plotColData(pbmc_main_qc, x = "sum", y = "subsets_Mito_percent", colour_by = "discard")
+```
+
+```{r filter-main, cache=TRUE}
+pbmc_main <- filter_pbmc(pbmc_main_qc)
+pbmc_main                              # geni x cellule usati nell'analisi
+```
+
+```{r qc-second, cache=TRUE}
+if (run_second) {
+  pbmc_second_qc <- qc_pbmc(second_dataset)
+  pbmc_second    <- filter_pbmc(pbmc_second_qc)
+  table(pbmc_second_qc$discard)
+}
+```
+
+```{r tab-qc, results="asis"}
+qc_row <- function(raw, filt, name)
+  data.frame(Dataset = name,
+             `Cells (raw)` = ncol(raw),
+             `Cells after QC` = sum(!raw$discard),
+             `Cells analysed` = ncol(filt),
+             `Genes analysed` = nrow(filt),
+             check.names = FALSE)
+tab_qc <- qc_row(pbmc_main_qc, pbmc_main, main_dataset)
+if (run_second) tab_qc <- rbind(tab_qc, qc_row(pbmc_second_qc, pbmc_second, second_dataset))
+# [NUOVA] knitr::kable: tabella formattata nel PDF
+knitr::kable(tab_qc, caption = "Number of cells and genes before and after quality control.")
+```
+
+[TODO: comment on the QC: proportion of discarded cells and main reason.]
+
+## Exploratory analysis
+
+To describe the cell populations, and only for this purpose, we analyse the full `r main_dataset` data with the pipeline of Labs 5-6 and annotate the cells with SingleR. This analysis is not used to assess reproducibility.
+
+```{r reference, cache=TRUE}
+ref_main <- pbmc_main
+
+# Normalizzazione per deconvoluzione (Lab 5-6)
+set.seed(100)
+cl <- quickCluster(ref_main)
+ref_main <- computeSumFactors(ref_main, clusters = cl)
+ref_main <- logNormCounts(ref_main)
+
+# Geni altamente variabili (Lab 6)
+set.seed(1001)
+dec_main <- modelGeneVarByPoisson(ref_main)
+hvg_main <- getTopHVGs(dec_main, prop = hvg_prop)
+
+# PCA (Lab 5) e t-SNE (Lab 5-6)
+ref_main <- runPCA(ref_main, subset_row = hvg_main, ncomponents = n_pcs)
+set.seed(2242)
+ref_main <- runTSNE(ref_main, dimred = "PCA")
+
+# Annotazione con SingleR e riferimento Monaco (Lab 6).
+# Differenza dal Lab 6: label.main (8 tipi) invece di label.fine (~30 tipi),
+# piu' adatto a K tra 3 e 6.
+sym <- ref_main
+rownames(sym) <- make.unique(rowData(sym)$Symbol_TENx)   # [NUOVA] make.unique: simboli duplicati
+ref  <- MonacoImmuneData()
+pred <- SingleR(test = sym, ref = ref, labels = ref$label.main,
+                assay.type.test = "logcounts")
+ref_main$celltype <- factor(pred$pruned.labels)
+rm(sym)
+```
+
+```{r celltypes}
+table(ref_main$celltype, useNA = "ifany")
+round(100 * prop.table(table(ref_main$celltype, useNA = "ifany")), 1)   # in %
+```
+
+```{r fig-tsne, fig.show="asis", fig.height=4, fig.cap=paste0("t-SNE of ", main_dataset, if (dev) " (development subsample)" else "", ", coloured by SingleR cell type.")}
+plotTSNE(ref_main, colour_by = "celltype") + labs(colour = "Cell type")   # Lab 5-6
+```
+
+[TODO: describe the cell types and their proportions, and use them to motivate the range of $K$.]
+
+## Overdispersion
+
+We estimate the gene-wise dispersion with edgeR, as in Lab 2, using a design matrix with the intercept only.
+
+```{r overdisp-main, cache=TRUE}
+# [NOSTRA] Stima di b_j = 1/phi_j con edgeR (Lab 2 e Lab 4)
+estimate_b <- function(sce) {
+  dge    <- DGEList(counts = as.matrix(counts(sce)))                 # Lab 4
+  design <- model.matrix(~ 1, data = as.data.frame(colData(sce)))    # Lab 2
+  dge    <- estimateDisp(dge, design)                                # Lab 2
+  # b molto grande = gene quasi Poisson; pmin [NUOVA] mette un tetto numerico
+  b <- pmin(1 / dge$tagwise.dispersion, 1e6)
+  names(b) <- rownames(sce)
+  list(dge = dge, b = b)
+}
+
+od_main <- estimate_b(pbmc_main)
+b_main  <- od_main$b
+od_main$dge$common.dispersion      # dispersione comune
+summary(1 / b_main)                # phi_j = 1/b_j: 0 = Poisson
+```
+
+```{r fig-bcv, fig.show="asis", fig.height=3.8, fig.cap="Biological coefficient of variation against average expression (edgeR). Values above zero indicate overdispersion relative to the Poisson model."}
+plotBCV(od_main$dge)               # Lab 2
+```
+
+The median dispersion is $\hat\phi = `r signif(median(1 / b_main), 3)`$. [TODO: comment: e.g. for a gene with mean 5 the variance is about `r round(5 + median(1 / b_main) * 25, 1)` instead of 5 under the Poisson model. This is the empirical reason to prefer NBCS.]
+
+## A single split
+
+Before repeating the procedure, we run one split and check it. `countsplit` requires a cells $\times$ genes matrix, so we transpose the counts.
+
+```{r split-functions, cache=TRUE}
+# [NOSTRA] Un count splitting in due fold.
+# b = vettore delle sovradispersioni -> NB count splitting
+# b = NULL                          -> Poisson count splitting
+do_split <- function(X, b, seed) {
+  set.seed(seed)
+  folds <- countsplit(X, folds = 2, epsilon = c(epsilon, 1 - epsilon),
+                      overdisps = b)                    # [NUOVA] countsplit
+  lapply(folds, function(f) { dimnames(f) <- dimnames(X); f })
+}
+
+# [NOSTRA] La pipeline dei Lab 5-6 applicata a un fold (cellule x geni).
+# Restituisce una matrice cellule x K con i cluster del k-means.
+cluster_fold <- function(X_fold, seed = 1) {
+  sce <- SingleCellExperiment(assays = list(counts = Matrix::t(X_fold)))  # [NUOVA] Matrix::t
+  set.seed(seed)
+  # 1. Normalizzazione (Lab 5-6)
+  if (norm_method == "deconvolution") {
+    cl  <- quickCluster(sce)
+    sce <- computeSumFactors(sce, clusters = cl)
+  } else {
+    sizeFactors(sce) <- librarySizeFactors(sce)
+  }
+  sce <- logNormCounts(sce)
+  # 2. Geni altamente variabili (Lab 6)
+  dec <- modelGeneVarByPoisson(sce)
+  hvg <- getTopHVGs(dec, prop = hvg_prop)
+  # 3. PCA (Lab 5)
+  sce <- runPCA(sce, subset_row = hvg, ncomponents = n_pcs)
+  # 4. k-means per ogni K (Lab 6)
+  cl_k <- sapply(K_values, function(K) {
+    set.seed(seed)
+    kmeans(reducedDim(sce, "PCA"), centers = K, nstart = 20)$cluster
+  })
+  colnames(cl_k) <- paste0("K", K_values)
+  cl_k
+}
+```
+
+```{r split-one, cache=TRUE}
+X_main <- Matrix::t(counts(pbmc_main))          # cellule x geni
+
+split_nb   <- do_split(X_main, b_main, seed = 1)   # NB count splitting
+split_pois <- do_split(X_main, NULL,   seed = 1)   # Poisson count splitting
+
+# Controlli: i fold sommano ai conteggi originali e il fold 1 contiene
+# circa una frazione epsilon dei conteggi
+max(abs(split_nb[[1]] + split_nb[[2]] - X_main))  # deve essere 0
+frac_nb <- sum(split_nb[[1]]) / sum(X_main)
+frac_nb
+
+# Clustering separato dei due fold e confronto (Lab 6)
+cl_nb1 <- cluster_fold(split_nb[[1]], seed = 1)
+cl_nb2 <- cluster_fold(split_nb[[2]], seed = 1)
+ari_one <- sapply(colnames(cl_nb1),
+                  function(k) adjustedRandIndex(cl_nb1[, k], cl_nb2[, k]))
+ari_one
+table(Fold1 = cl_nb1[, ncol(cl_nb1)], Fold2 = cl_nb2[, ncol(cl_nb2)])
+```
+
+The two folds sum exactly to the original counts and the first fold contains a fraction `r round(frac_nb, 3)` of them (expected: `r epsilon`). With NBCS, the ARI between the partitions of the two folds is `r paste0(round(ari_one, 2), " (K = ", K_values, ")", collapse = ", ")`.
+
+## Null simulation: does the splitting create spurious structure?
+
+We repeat splitting and clustering on data simulated without any cluster structure.
+
+```{r null-functions, cache=TRUE}
+# [NOSTRA] Ripete count splitting + clustering per NB e Poisson e per ogni
+# seed. Restituisce gli ARI, i cluster del primo seed e (se richiesto) la
+# correlazione tra i fold gene per gene.
+run_splits <- function(X, b, seeds, label, cor_genes = NULL) {
+  ari <- data.frame(); clusters <- list(); cors <- data.frame()
+  for (method in c("NB", "Poisson")) {                   # ciclo for come nel Lab 1
+    for (s in seeds) {
+      folds <- do_split(X, if (method == "NB") b else NULL, seed = s)
+      cl1 <- cluster_fold(folds[[1]], seed = s)
+      cl2 <- cluster_fold(folds[[2]], seed = s)
+      ari <- rbind(ari, data.frame(
+        dataset = label, method = method, seed = s, K = K_values,
+        ARI = unname(sapply(colnames(cl1),
+                            function(k) adjustedRandIndex(cl1[, k], cl2[, k])))))
+      if (s == seeds[1]) {
+        clusters[[method]] <- list(fold1 = cl1, fold2 = cl2)
+        if (!is.null(cor_genes))
+          cors <- rbind(cors, data.frame(method = method, gene = cor_genes,
+            cor = sapply(cor_genes, function(g)
+              suppressWarnings(cor(folds[[1]][, g], folds[[2]][, g]))))) # [NUOVA] cor
+      }
+    }
+  }
+  list(ari = ari, clusters = clusters, cors = cors)
+}
+
+# [NOSTRA] Dati simulati senza cluster: X_ij ~ NB(mu_j, b_j), con medie e
+# sovradispersioni prese dai dati reali, uguali per tutte le cellule.
+simulate_null <- function(sce, b, n_cells, seed) {
+  set.seed(seed)
+  mu <- Matrix::rowMeans(counts(sce))                     # [NUOVA] Matrix::rowMeans
+  X  <- sapply(seq_along(mu), function(j)
+          rnbinom(n_cells, mu = mu[j], size = b[j]))      # [NUOVA] rnbinom (R base)
+  dimnames(X) <- list(paste0("sim_", seq_len(n_cells)), rownames(sce))
+  as(X, "dgCMatrix")                                      # cellule x geni
+}
+```
+
+```{r null-sim, cache=TRUE}
+# correlazione tra fold calcolata sui 500 geni piu' espressi
+top_genes <- head(names(sort(Matrix::rowMeans(counts(pbmc_main)), decreasing = TRUE)), 500)
+
+ari_null <- data.frame(); cors_null <- data.frame()
+for (s in seq_len(n_sim_seeds)) {
+  X_sim <- simulate_null(pbmc_main, b_main, n_sim_cells, seed = 1000 + s)
+  res   <- run_splits(X_sim, b_main, seeds = s, label = "Null simulation",
+                      cor_genes = if (s == 1) top_genes else NULL)
+  ari_null <- rbind(ari_null, res$ari)
+  if (s == 1) cors_null <- res$cors
+}
+rm(X_sim, res)
+
+aggregate(ARI ~ method + K, data = ari_null, FUN = mean)    # [NUOVA] aggregate (R base)
+aggregate(cor ~ method, data = cors_null, FUN = median)
+```
+
+```{r fig-null, fig.show="asis", fig.height=3.5, fig.width=8, fig.cap="Null simulation (no true clusters). Left: per-gene correlation between the two folds for the 500 most expressed genes. Right: ARI between the partitions of the two folds."}
+# Boxplot in R base, come nei Lab 1 e 4
+par(mfrow = c(1, 2))
+boxplot(cor ~ method, data = cors_null, col = c("salmon", "turquoise"),
+        xlab = "", ylab = "Correlation between folds")
+abline(h = 0, lty = 2)
+boxplot(ARI ~ method + K, data = ari_null, col = c("salmon", "turquoise"),
+        xlab = "", ylab = "ARI", las = 2)
+abline(h = 0, lty = 2)
+par(mfrow = c(1, 1))
+```
+
+[TODO: expected result to be verified: correlation and ARI close to 0 for NBCS, positive for PCS. This shows that, with overdispersed data, PCS makes noise look like reproducible structure.]
+
+## Reproducibility on real data
+
+We now repeat the split `r n_seeds` times for both methods, first on `r main_dataset` and then on `r second_dataset`.
+
+```{r splits-main, cache=TRUE}
+exp_main <- run_splits(X_main, b_main, seeds = seq_len(n_seeds), label = main_dataset)
+head(exp_main$ari)
+```
+
+```{r splits-second, cache=TRUE}
+if (run_second) {
+  od_second  <- estimate_b(pbmc_second)
+  b_second   <- od_second$b
+  X_second   <- Matrix::t(counts(pbmc_second))
+  exp_second <- run_splits(X_second, b_second, seeds = seq_len(n_seeds),
+                           label = second_dataset)
+  median(1 / b_second)
+}
+```
+
+```{r ari-summary}
+ari_all <- rbind(exp_main$ari, if (run_second) exp_second$ari)
+ari_sum <- aggregate(ARI ~ dataset + method + K, data = ari_all,
+                     FUN = function(x) c(mean = mean(x), sd = sd(x), median = median(x),
+                                         min = min(x), max = max(x)))
+ari_sum <- do.call(data.frame, ari_sum)   # [NUOVA] do.call: da matrice a colonne
+ari_sum
+```
+
+```{r fig-ari, fig.show="asis", fig.height=3.8, fig.width=8, fig.cap=paste0("ARI between the two folds as a function of K (mean $\\pm$ 1 SD over ", n_seeds, " splits; points are individual splits).")}
+# ggplot2 (usato nei lab tramite scater); geom_errorbar e facet_wrap [NUOVE]
+ggplot(ari_all, aes(K, ARI, colour = method)) +
+  geom_jitter(width = 0.08, height = 0, alpha = 0.35, size = 1) +
+  geom_line(data = ari_sum, aes(K, ARI.mean, colour = method)) +
+  geom_errorbar(data = ari_sum,
+                aes(x = K, ymin = ARI.mean - ARI.sd, ymax = ARI.mean + ARI.sd,
+                    colour = method), width = 0.15, inherit.aes = FALSE) +
+  facet_wrap(~ dataset) + scale_x_continuous(breaks = K_values) +
+  labs(y = "ARI (fold 1 vs fold 2)", colour = NULL) + theme_bw()
+```
+
+```{r tab-ari, results="asis"}
+tab_ari <- ari_sum[order(ari_sum$dataset, ari_sum$method, ari_sum$K), ]
+names(tab_ari) <- c("Dataset", "Method", "K", "Mean", "SD", "Median", "Min", "Max")
+knitr::kable(tab_ari, digits = 3, row.names = FALSE,
+             caption = paste("Summary of the ARI over", n_seeds, "random splits."))
+```
+
+[TODO: comment on (i) the overall level of the ARI, (ii) PCS versus NBCS, keeping in mind that a higher PCS value is not "better" but possibly optimistic (see the null simulation), (iii) the trend with $K$, (iv) the variability across seeds, (v) consistency between the two datasets.]
+
+## Which clusters are reproducible?
+
+```{r confusion}
+k_col <- paste0("K", max(K_values))
+cl    <- exp_main$clusters$NB                  # NB, primo seed
+table(Fold1 = cl$fold1[, k_col], Fold2 = cl$fold2[, k_col])       # Lab 6
+table(CellType = ref_main$celltype, Fold1 = cl$fold1[, k_col])
+```
+
+```{r fig-confusion, fig.show="hold", out.width="49%", fig.height=4.5, fig.width=4.5, fig.cap=paste0("NBCS, first split, K = ", max(K_values), ". Left: contingency table between the clusters of the two folds. Right: fold-1 clusters against SingleR cell types (log10(n+1) scale).")}
+# Heatmap della tabella di contingenza, come nel Lab 6
+pheatmap(log10(table(Fold1 = cl$fold1[, k_col], Fold2 = cl$fold2[, k_col]) + 1),
+         cluster_rows = FALSE, cluster_cols = FALSE, main = "Fold 1 vs Fold 2")
+pheatmap(log10(table(ref_main$celltype, cl$fold1[, k_col]) + 1),
+         cluster_rows = FALSE, cluster_cols = FALSE,
+         main = "Cell type vs fold-1 cluster")
+```
+
+[TODO: which clusters are stable, and which split or merge between folds? Do the unstable clusters correspond to similar cell types (e.g. CD4 vs CD8 T cells)?]
+
+# Conclusions
+
+<!-- TODO (IT): ~0.75 pagina. Il docente chiede interpretazione biologica e/o
+punti di forza e limiti dei metodi confrontati. -->
+
+[TODO: main answer to the three questions in the Introduction.]
+
+**Strengths.** [TODO: same cells in both folds; no need for an external dataset; explicitly accounts for overdispersion.]
+
+**Limitations.** [TODO, e.g.: (1) the guarantee depends on the NB model and on the quality of $\hat b_j$; the overdispersion was estimated with an intercept-only model, so that differences between cell types are partly absorbed into $\hat\phi_j$; over-estimating the dispersion makes the two folds negatively correlated, so the NBCS ARIs on real data may be slightly conservative; (2) each fold contains only half of the information ($\varepsilon = 0.5$), so the reproducibility of the full-data clusters is underestimated; (3) a high ARI shows agreement between partitions, not biological correctness; (4) results depend on the pipeline (HVG, number of PCs, k-means); (5) k-means needs $K$ to be fixed in advance.]
+
+# Comparison with the original article
+
+<!-- TODO (IT): ~0.5 pagina. -->
+
+Neufeld et al. (2023) showed in simulation that PCS fails to give independent folds in the presence of overdispersion, whereas NBCS does, and applied NBCS to a human fetal kidney atlas, finding that broad cell types were more reproducible than finer subtypes. [TODO: do our null simulation and the trend of the ARI with $K$ agree with these findings? Note the differences: PBMC instead of fetal kidney, our choice of overdispersion estimator, k-means on PCA.]
+
+# References {-}
+
+\small
+
+- Neufeld, A., Popp, J., Gao, L. L., Battle, A. & Witten, D. (2023). Negative binomial count splitting for single-cell RNA sequencing data. *arXiv:2307.12985*.
+- Neufeld, A., Gao, L. L., Popp, J., Battle, A. & Witten, D. (2024). Inference after latent variable estimation for single-cell RNA sequencing data. *Biostatistics*, 25(1), 270--287.
+- Lun, A. T. L., McCarthy, D. J. & Marioni, J. C. (2016). A step-by-step workflow for low-level analysis of single-cell RNA-seq data with Bioconductor. *F1000Research*, 5, 2122.
+- Robinson, M. D., McCarthy, D. J. & Smyth, G. K. (2010). edgeR: a Bioconductor package for differential expression analysis of digital gene expression data. *Bioinformatics*, 26(1), 139--140.
+- Hubert, L. & Arabie, P. (1985). Comparing partitions. *Journal of Classification*, 2, 193--218.
+- Aran, D. et al. (2019). Reference-based analysis of lung single-cell sequencing reveals a transitional profibrotic macrophage. *Nature Immunology*, 20, 163--172.
+
+```{r sessionInfo, include=!report_mode}
+# Versioni dei pacchetti (Lab 5): compare solo con report_mode = FALSE
+sessionInfo()
+```
