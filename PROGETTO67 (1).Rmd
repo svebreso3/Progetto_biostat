@@ -1,4 +1,3 @@
-Ciao
 ---
 title: "Assessing the Reproducibility of Single-Cell Clustering Through Negative Binomial Count Splitting"
 subtitle: "Project 8 -- An application to 10x Genomics PBMC scRNA-seq data"
@@ -98,29 +97,48 @@ However, the Poisson version of this approach produces independent folds only if
 
 # Methods
 
-<!-- TODO (IT): ~1.5-2 pagine. Solo metodi statistici, niente codice. -->
 
 ## Pre-processing and quality control
 
-Following the course laboratories, we computed per-cell QC metrics (library size, number of detected genes, percentage of mitochondrial counts) and removed cells that were outliers by more than 3 median absolute deviations. We retained genes with non-zero counts in at least `r 100 * min_cells_prop`% of the cells, since overdispersion cannot be estimated reliably for genes that are almost always zero. Count splitting is applied to these **raw UMI counts**; normalisation and log-transformation are applied only afterwards, separately within each fold.
+We started from the filtered matrices distributed in `TENxPBMCData`, from which empty droplets had already been removed. For each cell we computed the library size, the number of detected genes and the percentage of UMI counts assigned to mitochondrial genes (annotated with `EnsDb.Hsapiens.v86`); a high mitochondrial percentage is a marker of damaged cells. Cells were discarded if they were more than three median absolute deviations (MADs) from the median in the problematic direction, i.e. low library size, low number of detected genes or high mitochondrial percentage. We then retained genes with non-zero counts in at least `r 100 * min_cells_prop`% of the cells, since overdispersion cannot be estimated reliably for genes that are almost always zero. Count splitting requires integer counts and is therefore applied to these **raw UMI counts**; normalisation and log-transformation are applied only afterwards, separately within each fold, so that no information is shared between the folds.
 
 ## Overdispersion
 
 We model the count of gene $j$ in cell $i$ as
 $$X_{ij} \sim \mathrm{NB}(\mu_{ij}, b_j), \qquad E(X_{ij}) = \mu_{ij}, \qquad \mathrm{Var}(X_{ij}) = \mu_{ij} + \frac{\mu_{ij}^2}{b_j},$$
-so that small $b_j$ means strong overdispersion and $b_j \to \infty$ recovers the Poisson model. We estimated the dispersion $\phi_j = 1/b_j$ with the empirical Bayes procedure of edgeR (`estimateDisp`), with an intercept-only design and library-size offsets, which shrinks gene-wise estimates towards a common mean-dispersion trend. As in the original article, the overdispersion is estimated on the full data, before splitting.
+so that small $b_j$ means strong overdispersion and $b_j \to \infty$ recovers the Poisson model.2.2 Overdispersion 
+
+We model the count of gene $j$ in cell $i$ as $X_{ij} \sim \text{NB}(\mu_{ij}, b_j)$, with $E(X_{ij}) = \mu_{ij}$ and $\text{Var}(X_{ij}) = \mu_{ij} + \frac{\mu_{ij}^2}{b_j}$, so that small $b_j$ means strong overdispersion and $b_j \to \infty$ recovers the Poisson model. Equivalently, $\phi_j = 1/b_j$ is the dispersion parameter used by `edgeR`, and the squared coefficient of variation decomposes as $\text{CV}^2 = 1/\mu_{ij} + \phi_j$: a Poisson (technical) term, which vanishes for highly expressed genes, plus a gene-specific extra-Poisson term, whose square root is the biological coefficient of variation (BCV).
+
+We estimated $\phi_j$ with `edgeR` (`estimateDisp`). Since the dispersion is estimated conditionally on a model for the mean, the choice of the design matters: we used an intercept-only design with log library sizes as offsets, namely $\log \mu_{ij} = \log N_i + \beta_j$, because the cluster labels are unknown and including them would make $b_j$ depend on the very structure whose reproducibility we want to assess. TMM normalisation factors were not used, since ratio-based methods perform poorly with the excess of zeros of single-cell data. `estimateDisp` estimates a common dispersion and a mean-dispersion trend, and then shrinks the gene-wise estimates towards the trend by empirical Bayes, which stabilises the estimates for lowly expressed genes. 
+
+The overdispersion is estimated once on the full data, before splitting, since it is required to perform the split. Neufeld et al. (2023) estimated it with the regularised negative binomial regression of `sctransform`, with log library size as the only covariate; we used `edgeR`, with an analogous mean model. Under this model, differences between cell types are partly absorbed into $\phi_j$, which is therefore expected to over-estimate the overdispersion within each cell type.
 
 ## Count splitting
 
-Given $X_{ij}$, NBCS draws
+Given Xij, NBCS draws
 $$\left(X^{(1)}_{ij}, X^{(2)}_{ij}\right) \mid X_{ij} \sim \mathrm{DirMult}\left(X_{ij};\ \varepsilon_1 b_j,\ \varepsilon_2 b_j\right), \qquad \varepsilon_1 + \varepsilon_2 = 1,$$
-so that, if the model is correct, $X^{(1)}_{ij} \sim \mathrm{NB}(\varepsilon_1 \mu_{ij}, \varepsilon_1 b_j)$ and $X^{(2)}_{ij} \sim \mathrm{NB}(\varepsilon_2 \mu_{ij}, \varepsilon_2 b_j)$ are **independent**. PCS instead draws $X^{(1)}_{ij} \mid X_{ij} \sim \mathrm{Bin}(X_{ij}, \varepsilon_1)$; this gives independent folds only if the data are exactly Poisson. Under overdispersion,
-$$\mathrm{Cov}\left(X^{(1)}_{ij}, X^{(2)}_{ij}\right) = \varepsilon_1 \varepsilon_2 \frac{\mu_{ij}^2}{b_j} > 0,$$
-so the two folds share noise, and agreement between them can be spuriously high. We used $\varepsilon_1 = \varepsilon_2 = `r epsilon`$ and the implementation in the R package `countsplit`.
+that is, each count is split binomially with a probability drawn from a Beta(1bj,2bj) distribution, so that Xij(1)+Xij(2)=Xij. If the model is correct, Xij(1)NB(1ij,1bj) and Xij(2)NB(2ij,2bj) are **independent**.
+
+PCS instead draws $X^{(1)}_{ij} \mid X_{ij} \sim \mathrm{Bin}(X_{ij}, \varepsilon_1)$, which gives independent folds only if the data are exactly Poisson. Writing the NB as a Gamma-Poisson mixture, $X_{ij} \mid \lambda_{ij} \sim \mathrm{Pois}(\lambda_{ij})$ with Var(ij)=ij2/bj, the two PCS folds are independent given ij but share it, so that
+
+CovXij(1),Xij(2)=12Var(ij)=12ij2bj>0.
+The folds therefore share the extra-Poisson noise, and agreement between them can be spuriously high.
+
+NBCS is also sensitive to the value of bj used for splitting: under-estimating the overdispersion (bj>bj) leaves a positive correlation between the folds, PCS being the limit bj, whereas over-estimating it (bj<bj) induces a negative correlation.
+
+The splitting was performed with the R package `countsplit` (Neufeld et al., 2023), using 1=2=`repsilon` so that each fold receives, on average, half of the counts. We checked that the two folds add up exactly to the original matrix and that the first fold contains about half of the total counts.
 
 ## Clustering within each fold
 
-The same pipeline of the course laboratories was applied independently to each fold: `r if (norm_method == "deconvolution") "deconvolution size factors" else "library size factors"` and log-normalisation, selection of the top `r 100 * hvg_prop`% highly variable genes (`modelGeneVarByPoisson`), PCA with `r n_pcs` components and k-means (20 random starts) with $K \in \{`r paste(K_values, collapse = ", ")`\}$. [TODO: justify the range of $K$ using the cell types found in the exploratory analysis.]
+Each fold was analysed with the standard Bioconductor workflow for scRNA-seq data used in the course laboratories (Lun et al., 2016), applied independently and from scratch, so that no step uses information from the other fold:
+
+1. **Normalisation.** Each cell is divided by a size factor that corrects for sequencing depth, `r if (norm_method == "deconvolution") "estimated by pooling cells (deconvolution), which is more robust than library size when cell types differ in RNA content," else "proportional to its library size,"` and the result is log-transformed.
+2. **Feature selection.** We kept the top `r 100 * hvg_prop`% genes by biological variance, i.e. the variance left after removing the Poisson noise expected for UMI counts (`modelGeneVarByPoisson`).
+3. **Dimensionality reduction.** We kept the first `r n_pcs` principal components of these genes, to reduce noise and dimensionality. We used PCA rather than count-based alternatives such as GLM-PCA because the workflow is repeated many times (two folds, two methods, `r n_seeds` seeds, two datasets).
+4. **Clustering.** We ran k-means on the principal components with 20 random starts, keeping the solution with the smallest within-cluster sum of squares.
+
+We considered $K \in \{`r paste(K_values, collapse = ", ")`\}$. The lower bound corresponds to the three main lineages of PBMCs (T/NK lymphocytes, B lymphocytes and myeloid cells), the upper bound to the six populations above 1% identified by SingleR in the exploratory analysis (CD4+ and CD8+ T cells, NK cells, B cells, monocytes and dendritic cells; Section 3.2). Larger values of $K$ would mainly split large populations, since k-means favours clusters of similar size and spread, rather than identify new ones.
 
 ## Agreement between partitions
 
