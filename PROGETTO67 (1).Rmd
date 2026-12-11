@@ -91,9 +91,13 @@ Evaluating the clusters on the same data used to estimate them (*double dipping*
 Count splitting (Neufeld et al. 2022) overcomes this by splitting the counts of each cell, rather than the cells themselves, into two independent matrices. 
 However, the Poisson version of this approach produces independent folds only if the counts are exactly Poisson distributed, and fails in the presence of overdispersion, which is common in scRNA-seq data. Neufeld et al. (2023) therefore proposed the **NBCS (negative binomial count splitting)**, which accounts for overdispersion: each count is split into two independent matrices with the same cells and genes, so that clustering can be performed separately on each matrix and the two partitions can therefore be compared.
 
-**Data.** We analyse two public PBMC datasets from 10x Genomics, available through the Bioconductor package `TENxPBMCData`: `r main_dataset` (main analysis) and `r second_dataset` (replication). [TODO: donors, chemistry and reference genome of each dataset, from the `TENxPBMCData` documentation.]
+**Data.** We analyse two public PBMC datasets from 10x Genomics, available through the Bioconductor package `TENxPBMCData`: `r main_dataset` (main analysis) and `r second_dataset` (replication). The main dataset, `r main_dataset`, contains about 5,400 peripheral blood mononuclear cells from a single healthy donor; it was generated with the 10x Chromium v1 chemistry, sequenced on an Illumina NextSeq 500 and processed with Cell Ranger 1.1.0, with reads aligned to the hg19 reference genome. The replication dataset, `r second_dataset`, contains about 4,300 cells from a different healthy donor, generated with the Chromium v2 chemistry, sequenced on an Illumina HiSeq 4000 and processed with Cell Ranger 2.1, with reads aligned to GRCh38. The two datasets therefore differ in donor, chemistry and genome build, which makes the replication a more demanding test of reproducibility.
 
-**Aim.** We ask (i) how reproducible k-means clusters of PBMCs are under count splitting, (ii) whether accounting for overdispersion (NBCS versus Poisson count splitting, PCS) changes the conclusions, and (iii) how reproducibility depends on the number of clusters $K$.
+**Aim.** We ask:
+
+- how reproducible k-means clusters of PBMCs are under count splitting;
+- whether accounting for overdispersion (NBCS versus Poisson count splitting, PCS) changes the conclusions;
+- how reproducibility depends on the number of clusters $K$.
 
 # Methods
 
