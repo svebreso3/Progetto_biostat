@@ -1,0 +1,72 @@
+# Genera automaticamente il PDF da ogni file .Rmd nella cartella principale
+# del repository e lo salva (commit) accanto al file .Rmd.
+name: Genera PDF dal Rmd
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "**.Rmd"
+      - ".github/workflows/render-pdf.yml"
+  workflow_dispatch: # permette di lanciarlo a mano dalla scheda "Actions"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: render-pdf
+  cancel-in-progress: true
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    # Immagine ufficiale Bioconductor: R, pandoc e pacchetti binari gia' pronti
+    container: bioconductor/bioconductor_docker:RELEASE_3_24
+    env:
+      R_LIBS_USER: /__w/_rlib
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache pacchetti R, dati e LaTeX
+        uses: actions/cache@v4
+        with:
+          path: |
+            /__w/_rlib
+            /github/home/.cache/R
+            /github/home/.TinyTeX
+          key: render-pdf-bioc324-${{ hashFiles('**.Rmd') }}
+          restore-keys: render-pdf-bioc324-
+
+      - name: Installa pacchetti R e TinyTeX
+        run: |
+          mkdir -p "$R_LIBS_USER"
+          Rscript -e '
+            pkgs <- c("rmarkdown", "knitr", "tinytex", "TENxPBMCData",
+                      "SingleCellExperiment", "scuttle", "scater", "scran",
+                      "edgeR", "EnsDb.Hsapiens.v86", "mclust", "SingleR",
+                      "celldex", "pheatmap", "ggplot2", "countsplit")
+            mancanti <- setdiff(pkgs, rownames(installed.packages()))
+            if (length(mancanti)) BiocManager::install(mancanti, ask = FALSE, update = FALSE)
+            if (!tinytex::is_tinytex()) tinytex::install_tinytex()
+          '
+
+      - name: Genera i PDF
+        run: |
+          export PATH="/github/home/bin:$PATH"
+          for f in *.Rmd; do
+            echo "Genero il PDF da: $f"
+            Rscript -e 'rmarkdown::render(commandArgs(TRUE)[1], output_format = "pdf_document")' "$f"
+          done
+
+      - name: Salva i PDF nel repository
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- *.pdf
+          if git diff --cached --quiet; then
+            echo "Nessun cambiamento nel PDF."
+          else
+            git commit -m "PDF rigenerato automaticamente dal Rmd"
+            git push
+          fi
