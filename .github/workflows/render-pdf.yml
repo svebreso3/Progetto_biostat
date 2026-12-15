@@ -62,7 +62,13 @@ jobs:
           export PATH="/github/home/bin:$PATH"
           for f in *.Rmd; do
             echo "Genero il PDF da: $f"
-            Rscript -e 'rmarkdown::render(commandArgs(TRUE)[1], output_format = "pdf_document")' "$f"
+            # il PDF prende lo stesso nome del Rmd (rmarkdown altrimenti toglie spazi e parentesi)
+            Rscript -e '
+              f <- commandArgs(TRUE)[1]
+              out <- rmarkdown::render(f, output_format = "pdf_document")
+              dest <- sub("[.]Rmd$", ".pdf", f)
+              if (basename(out) != dest) file.rename(out, dest)
+            ' "$f"
           done
 
       - name: Salva i PDF nel repository
