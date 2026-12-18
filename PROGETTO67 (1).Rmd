@@ -158,47 +158,44 @@ Finally, the cells of the full data were annotated with `SingleR`, using the mai
 
 # Results
 
-<!-- TODO (IT): ~3 pagine. Commentare ogni figura in 2-4 frasi. -->
-
 ## Data and quality control
 
-We load the data from `TENxPBMCData` (Lab 6) and compute the QC metrics (Lab 5-6). The same steps are applied to both datasets, so we collect them in two functions.
+We load the data from `TENxPBMCData` and compute the QC metrics. The same steps are applied to both datasets, so we collect them in two functions.
 
 ```{r qc-functions, cache=TRUE}
-# [NOSTRA] Caricamento + metriche di QC (Lab 5-6). Le cellule non vengono
+# Caricamento + metriche di QC. Le cellule non vengono
 # ancora rimosse: la colonna 'discard' indica quelle da scartare.
 qc_pbmc <- function(name) {
-  sce <- TENxPBMCData(name)                                    # Lab 6
-  # [NUOVA] as(..., "dgCMatrix"): matrice sparsa in memoria. Nel Lab 6 si
+  sce <- TENxPBMCData(name)                                    
+  # Usiamo as(..., "dgCMatrix"): matrice sparsa in memoria. Nel Lab 6 si
   # usava as.matrix(), ma con tutte le cellule la matrice densa occuperebbe
   # oltre 1 GB.
   counts(sce) <- as(counts(sce), "dgCMatrix")
   rownames(sce) <- rowData(sce)$ENSEMBL_ID
   colnames(sce) <- paste0(name, "_", seq_len(ncol(sce)))
 
-  # Geni mitocondriali (Lab 6)
+  # Geni mitocondriali
   rowData(sce)$location <- mapIds(EnsDb.Hsapiens.v86,
                                   keys = rowData(sce)$ENSEMBL_ID,
                                   column = "SEQNAME", keytype = "GENEID")
-  stats <- perCellQCMetrics(sce,                                # Lab 5-6
+  stats <- perCellQCMetrics(sce,                                
              subsets = list(Mito = which(rowData(sce)$location == "MT")))
-  # Outlier a 3 MAD su library size, geni rilevati e % mitocondriale (Lab 5)
+  # Outlier a 3 MAD su library size, geni rilevati e % mitocondriale
   reasons <- perCellQCFilters(stats, sub.fields = "subsets_Mito_percent")
   colData(sce) <- cbind(colData(sce), stats)
   sce$discard  <- reasons$discard
   sce
 }
 
-# [NOSTRA] Rimozione delle cellule scartate e dei geni poco espressi
+# Rimozione delle cellule scartate e dei geni poco espressi
 filter_pbmc <- function(sce) {
-  sce <- sce[, !sce$discard]                                   # Lab 5-6
+  sce <- sce[, !sce$discard]                                   
   # Scelta nostra (nel Lab 6 si toglievano solo i geni con somma 0):
   # geni con conteggi > 0 in almeno min_cells_prop delle cellule.
   # Matrix::rowSums [NUOVA]: rowSums per matrici sparse.
   keep <- Matrix::rowSums(counts(sce) > 0) >= ceiling(min_cells_prop * ncol(sce))
   sce  <- sce[keep, ]
   if (dev) {
-    # solo in modalita' prova: sottocampione di cellule, come nel Lab 6
     set.seed(42)
     sce <- sce[, sort(sample(ncol(sce), n_dev_cells))]
     sce <- sce[Matrix::rowSums(counts(sce)) > 0, ]
@@ -214,7 +211,7 @@ table(pbmc_main_qc$discard)            # cellule da scartare
 ```
 
 ```{r qc-plots}
-# Grafici diagnostici del QC (Lab 5)
+# Grafici diagnostici del QC
 plotColData(pbmc_main_qc, y = "sum", colour_by = "discard") + ggtitle("Total count")
 plotColData(pbmc_main_qc, y = "detected", colour_by = "discard") + ggtitle("Detected features")
 plotColData(pbmc_main_qc, y = "subsets_Mito_percent", colour_by = "discard") + ggtitle("Mito percent")
@@ -257,13 +254,13 @@ To describe the cell populations, and only for this purpose, we analyse the full
 ```{r reference, cache=TRUE}
 ref_main <- pbmc_main
 
-# Normalizzazione per deconvoluzione (Lab 5-6)
+# Normalizzazione per deconvoluzione
 set.seed(100)
 cl <- quickCluster(ref_main)
 ref_main <- computeSumFactors(ref_main, clusters = cl)
 ref_main <- logNormCounts(ref_main)
 
-# Geni altamente variabili (Lab 6)
+# Geni altamente variabili
 set.seed(1001)
 dec_main <- modelGeneVarByPoisson(ref_main)
 hvg_main <- getTopHVGs(dec_main, prop = hvg_prop)
@@ -273,11 +270,11 @@ ref_main <- runPCA(ref_main, subset_row = hvg_main, ncomponents = n_pcs)
 set.seed(2242)
 ref_main <- runTSNE(ref_main, dimred = "PCA")
 
-# Annotazione con SingleR e riferimento Monaco (Lab 6).
-# Differenza dal Lab 6: label.main (8 tipi) invece di label.fine (~30 tipi),
+# Annotazione con SingleR e riferimento Monaco.
+# Differenza dal Lab 6: label.main (# sort(unique(ref$label.main))) invece di label.fine (~30 tipi),
 # piu' adatto a K tra 3 e 6.
 sym <- ref_main
-rownames(sym) <- make.unique(rowData(sym)$Symbol_TENx)   # [NUOVA] make.unique: simboli duplicati
+rownames(sym) <- make.unique(rowData(sym)$Symbol_TENx)
 ref  <- MonacoImmuneData()
 pred <- SingleR(test = sym, ref = ref, labels = ref$label.main,
                 assay.type.test = "logcounts")
@@ -288,20 +285,25 @@ rm(sym)
 ```{r celltypes}
 table(ref_main$celltype, useNA = "ifany")
 round(100 * prop.table(table(ref_main$celltype, useNA = "ifany")), 1)   # in %
+
+# Cosa controllare nell'output:
+# quali tipi superano l'1%: devono essere quelli citati nei Methods (CD4⁺, CD8⁺, NK, B, monociti, dendritiche);
+# quante cellule sono NA: se fossero molte, oltre il 10-15%, SingleR avrebbe faticato e andrebbe detto nel report;
+# tipi "generici" come T cells: sono cellule T che SingleR non ha saputo attribuire con sicurezza né ai CD4⁺ né ai CD8⁺. È normale, ma vanno nominate
 ```
 
 ```{r fig-tsne, fig.show="asis", fig.height=4, fig.cap=paste0("t-SNE of ", main_dataset, if (dev) " (development subsample)" else "", ", coloured by SingleR cell type.")}
-plotTSNE(ref_main, colour_by = "celltype") + labs(colour = "Cell type")   # Lab 5-6
+plotTSNE(ref_main, colour_by = "celltype") + labs(colour = "Cell type") 
 ```
 
 [TODO: describe the cell types and their proportions, and use them to motivate the range of $K$.]
 
 ## Overdispersion
 
-We estimate the gene-wise dispersion with edgeR, as in Lab 2, using a design matrix with the intercept only.
+We estimate the gene-wise dispersion with edgeR, using a design matrix with the intercept only.
 
 ```{r overdisp-main, cache=TRUE}
-# [NOSTRA] Stima di b_j = 1/phi_j con edgeR (Lab 2 e Lab 4)
+# Stima di b_j = 1/phi_j con edgeR (Lab 2 e Lab 4)
 estimate_b <- function(sce) {
   dge    <- DGEList(counts = as.matrix(counts(sce)))                 # Lab 4
   design <- model.matrix(~ 1, data = as.data.frame(colData(sce)))    # Lab 2
@@ -319,7 +321,7 @@ summary(1 / b_main)                # phi_j = 1/b_j: 0 = Poisson
 ```
 
 ```{r fig-bcv, fig.show="asis", fig.height=3.8, fig.cap="Biological coefficient of variation against average expression (edgeR). Values above zero indicate overdispersion relative to the Poisson model."}
-plotBCV(od_main$dge)               # Lab 2
+plotBCV(od_main$dge)               
 ```
 
 The median dispersion is $\hat\phi = `r signif(median(1 / b_main), 3)`$. [TODO: comment: e.g. for a gene with mean 5 the variance is about `r round(5 + median(1 / b_main) * 25, 1)` instead of 5 under the Poisson model. This is the empirical reason to prefer NBCS.]
@@ -329,7 +331,7 @@ The median dispersion is $\hat\phi = `r signif(median(1 / b_main), 3)`$. [TODO: 
 Before repeating the procedure, we run one split and check it. `countsplit` requires a cells $\times$ genes matrix, so we transpose the counts.
 
 ```{r split-functions, cache=TRUE}
-# [NOSTRA] Un count splitting in due fold.
+# Un count splitting in due fold.
 # b = vettore delle sovradispersioni -> NB count splitting
 # b = NULL                          -> Poisson count splitting
 do_split <- function(X, b, seed) {
@@ -339,7 +341,7 @@ do_split <- function(X, b, seed) {
   lapply(folds, function(f) { dimnames(f) <- dimnames(X); f })
 }
 
-# [NOSTRA] La pipeline dei Lab 5-6 applicata a un fold (cellule x geni).
+# La pipeline dei Lab 5-6 applicata a un fold (cellule x geni).
 # Restituisce una matrice cellule x K con i cluster del k-means.
 cluster_fold <- function(X_fold, seed = 1) {
   sce <- SingleCellExperiment(assays = list(counts = Matrix::t(X_fold)))  # [NUOVA] Matrix::t
@@ -395,7 +397,10 @@ The two folds sum exactly to the original counts and the first fold contains a f
 We repeat splitting and clustering on data simulated without any cluster structure.
 
 ```{r null-functions, cache=TRUE}
-# [NOSTRA] Ripete count splitting + clustering per NB e Poisson e per ogni
+
+# Si creano dati finti senza alcun cluster vero e si vede se i due metodi "trovano" comunque cluster riproducibili. Se succede, il metodo inventa una struttura che non c'è.
+
+# Ripete count splitting + clustering per NB e Poisson e per ogni
 # seed. Restituisce gli ARI, i cluster del primo seed e (se richiesto) la
 # correlazione tra i fold gene per gene.
 run_splits <- function(X, b, seeds, label, cor_genes = NULL) {
@@ -421,7 +426,7 @@ run_splits <- function(X, b, seeds, label, cor_genes = NULL) {
   list(ari = ari, clusters = clusters, cors = cors)
 }
 
-# [NOSTRA] Dati simulati senza cluster: X_ij ~ NB(mu_j, b_j), con medie e
+# Dati simulati senza cluster: X_ij ~ NB(mu_j, b_j), con medie e
 # sovradispersioni prese dai dati reali, uguali per tutte le cellule.
 simulate_null <- function(sce, b, n_cells, seed) {
   set.seed(seed)
@@ -447,7 +452,7 @@ for (s in seq_len(n_sim_seeds)) {
 }
 rm(X_sim, res)
 
-aggregate(ARI ~ method + K, data = ari_null, FUN = mean)    # [NUOVA] aggregate (R base)
+aggregate(ARI ~ method + K, data = ari_null, FUN = mean)  
 aggregate(cor ~ method, data = cors_null, FUN = median)
 ```
 
@@ -495,7 +500,7 @@ ari_sum
 ```
 
 ```{r fig-ari, fig.show="asis", fig.height=3.8, fig.width=8, fig.cap=paste0("ARI between the two folds as a function of K (mean $\\pm$ 1 SD over ", n_seeds, " splits; points are individual splits).")}
-# ggplot2 (usato nei lab tramite scater); geom_errorbar e facet_wrap [NUOVE]
+# ggplot2 ; geom_errorbar e facet_wrap
 ggplot(ari_all, aes(K, ARI, colour = method)) +
   geom_jitter(width = 0.08, height = 0, alpha = 0.35, size = 1) +
   geom_line(data = ari_sum, aes(K, ARI.mean, colour = method)) +
