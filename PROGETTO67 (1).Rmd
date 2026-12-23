@@ -104,7 +104,16 @@ However, the Poisson version of this approach produces independent folds only if
 
 ## Pre-processing and quality control
 
-We started from the filtered matrices distributed in `TENxPBMCData`, from which empty droplets had already been removed. For each cell we computed the library size, the number of detected genes and the percentage of UMI counts assigned to mitochondrial genes (annotated with `EnsDb.Hsapiens.v86`); a high mitochondrial percentage is a marker of damaged cells. Cells were discarded if they were more than three median absolute deviations (MADs) from the median in the problematic direction, i.e. low library size, low number of detected genes or high mitochondrial percentage. We then retained genes with non-zero counts in at least `r 100 * min_cells_prop`% of the cells, since overdispersion cannot be estimated reliably for genes that are almost always zero. Count splitting requires integer counts and is therefore applied to these **raw UMI counts**; normalisation and log-transformation are applied only afterwards, separately within each fold, so that no information is shared between the folds.
+We started from the filtered matrices distributed in `TENxPBMCData`, from which empty droplets had already been removed. Low-quality cells were removed on the basis of three metrics: library size, number of detected genes and percentage of
+mitochondrial counts. A cell was discarded if they were outliers in the problematic direction, i.e. if their library size or number of detected genes was unusually low, or their mitochondrial percentage unusually high, compared with the median of all cells and with the typical variability around it. After removing these cells, we discarded the genes detected (i.e. with at least one count) in fewer than `r 100 * min_cells_prop`% of the remaining cells, since overdispersion cannot be estimated reliably for genes that are almost always  zero.
+
+## Normalisation {#sec:normalisation}
+
+The total count differs between cells for technical reasons. This is a systematic error, which must be removed before cells can be compared. We therefore applied a between-sample normalisation, where the samples are the cells: the counts of each cell $i$ are divided by a size factor $\hat s_i$ and log-transformed,
+$$Y_{ij} = \log_2\left(\frac{X_{ij}}{\hat s_i} + 1\right),$$
+where 1 is added because of the zeros. Dividing by the total count alone is not robust, since a few highly expressed genes can account for a large part of it. We therefore estimated the size factors with the `scran` functions (`quickCluster` and `computeSumFactors`), which first group similar cells and then estimate the size factors from sums of counts over sets of cells (Lun, Bach & Marioni, 2016). Within-sample normalisation was not needed, because we compare the same gene across cells. The result was checked with relative log expression (RLE) plots.
+
+The normalised values are used for feature selection, PCA, clustering and cell type annotation. Models for counts use instead the original counts: the overdispersion is estimated from the raw counts, with the logarithm of the total count as offset, and count splitting is applied to the raw counts. Normalisation is then repeated separately within each fold, so that no information is shared between the folds.
 
 ## Overdispersion
 
@@ -137,12 +146,12 @@ The splitting was performed with the R package `countsplit` (Neufeld et al., 202
 
 Each fold was analysed with the standard Bioconductor workflow for scRNA-seq data used in the course laboratories (Lun et al., 2016), applied independently and from scratch, so that no step uses information from the other fold:
 
-1. **Normalisation.** Each cell is divided by a size factor that corrects for sequencing depth, `r if (norm_method == "deconvolution") "estimated by pooling cells (deconvolution), which is more robust than library size when cell types differ in RNA content," else "proportional to its library size,"` and the result is log-transformed.
+1. **Normalisation.** The counts of the fold are log-normalised as in Section \ref{sec:normalisation}, with size factors estimated from that fold only, `r if (norm_method == "deconvolution") "by deconvolution" else "proportional to the library size (fast option, used in development mode)"`.
 2. **Feature selection.** We kept the top `r 100 * hvg_prop`% genes by biological variance, i.e. the variance left after removing the Poisson noise expected for UMI counts (`modelGeneVarByPoisson`).
 3. **Dimensionality reduction.** We kept the first `r n_pcs` principal components of these genes, to reduce noise and dimensionality. We used PCA rather than count-based alternatives such as GLM-PCA because the workflow is repeated many times (two folds, two methods, `r n_seeds` seeds, two datasets).
 4. **Clustering.** We ran k-means on the principal components with 20 random starts, keeping the solution with the smallest within-cluster sum of squares.
 
-We considered $K \in \{`r paste(K_values, collapse = ", ")`\}$. The lower bound corresponds to the three main lineages of PBMCs (T/NK lymphocytes, B lymphocytes and myeloid cells), the upper bound to the six populations above 1% identified by SingleR in the exploratory analysis (CD4+ and CD8+ T cells, NK cells, B cells, monocytes and dendritic cells; Section 3.2). Larger values of $K$ would mainly split large populations, since k-means favours clusters of similar size and spread, rather than identify new ones.
+We considered $K \in \{`r paste(K_values, collapse = ", ")`\}$. The lower bound corresponds to the three main lineages of PBMCs (T/NK lymphocytes, B lymphocytes and myeloid cells), the upper bound to the six populations above 1% identified by SingleR in the exploratory analysis (CD4+ and CD8+ T cells, NK cells, B cells, monocytes and dendritic cells; Section \ref{sec:exploratory}). Larger values of $K$ would mainly split large populations, since k-means favours clusters of similar size and spread, rather than identify new ones.
 
 ## Agreement between partitions
 
@@ -192,7 +201,7 @@ filter_pbmc <- function(sce) {
   sce <- sce[, !sce$discard]                                   
   # Scelta nostra (nel Lab 6 si toglievano solo i geni con somma 0):
   # geni con conteggi > 0 in almeno min_cells_prop delle cellule.
-  # Matrix::rowSums [NUOVA]: rowSums per matrici sparse.
+  # Matrix::rowSums: rowSums per matrici sparse.
   keep <- Matrix::rowSums(counts(sce) > 0) >= ceiling(min_cells_prop * ncol(sce))
   sce  <- sce[keep, ]
   if (dev) {
@@ -241,24 +250,99 @@ qc_row <- function(raw, filt, name)
              check.names = FALSE)
 tab_qc <- qc_row(pbmc_main_qc, pbmc_main, main_dataset)
 if (run_second) tab_qc <- rbind(tab_qc, qc_row(pbmc_second_qc, pbmc_second, second_dataset))
-# [NUOVA] knitr::kable: tabella formattata nel PDF
+# knitr::kable: tabella formattata nel PDF
 knitr::kable(tab_qc, caption = "Number of cells and genes before and after quality control.")
 ```
 
-[TODO: comment on the QC: proportion of discarded cells and main reason.]
+Quality control removed `r sum(pbmc_main_qc$discard)` cells (`r round(100 * mean(pbmc_main_qc$discard), 1)`%) from `r main_dataset``r if (run_second) paste0(" and ", sum(pbmc_second_qc$discard), " cells (", round(100 * mean(pbmc_second_qc$discard), 1), "%) from ", second_dataset)`. In both datasets the main reason was a high mitochondrial percentage, which is typical of damaged cells: it was found in 139 of the 219 cells discarded from pbmc6k and in 165 of the 193 discarded from pbmc4k. The other cells were discarded because of a low number of detected genes or, in pbmc6k only, a low library size. Since only a small proportion of cells was removed, and it was similar in the two datasets, most of the data were kept for the following analyses.
 
-## Exploratory analysis
+## Normalisation {#sec:norm-results}
 
-To describe the cell populations, and only for this purpose, we analyse the full `r main_dataset` data with the pipeline of Labs 5-6 and annotate the cells with SingleR. This analysis is not used to assess reproducibility.
+We normalise the filtered counts of each dataset by deconvolution and check the result.
+
+```{r norm-functions, cache=TRUE}
+# Normalizzazione (Lab 6): size factor + trasformazione log2(x / s + 1).
+# La stessa funzione e' usata qui sui dati completi e, piu' avanti, dentro
+# ogni fold (cluster_fold). Aggiunge l'assay "logcounts" e NON modifica
+# l'assay "counts", che resta grezzo per edgeR e per il count splitting.
+normalise_sce <- function(sce, method) {
+  if (method == "deconvolution") {
+    cl  <- quickCluster(sce)                       # gruppi di cellule simili
+    sce <- computeSumFactors(sce, clusters = cl)   # size factor per deconvoluzione
+  } else {
+    sizeFactors(sce) <- librarySizeFactors(sce)    # proporzionali alla library size
+  }
+  logNormCounts(sce)
+}
+
+# Diagnostica: RLE (Relative Log Expression) prima e dopo la normalizzazione.
+# Per ogni gene si sottrae la mediana tra le cellule: se la normalizzazione
+# funziona, la mediana di ogni cellula e' vicina a 0. Usiamo solo i geni
+# rilevati in almeno meta' delle cellule: per gli altri la mediana e' 0 e
+# l'RLE non sarebbe informativo.
+norm_check <- function(sce) {
+  genes <- Matrix::rowMeans(counts(sce) > 0) >= 0.5
+  rle   <- function(x) { x <- as.matrix(x); x - apply(x, 1, median) }
+  before <- rle(log2(counts(sce)[genes, ] + 1))
+  after  <- rle(logcounts(sce)[genes, ])
+  list(lib_sf  = unname(librarySizeFactors(sce)),  # per confronto
+       sf      = unname(sizeFactors(sce)),
+       before  = before, after = after, n_genes = sum(genes),
+       sd_before = sd(apply(before, 2, median)),   # variabilita' tra cellule
+       sd_after  = sd(apply(after, 2, median)))
+}
+```
+
+```{r norm-main, cache=TRUE}
+# pbmc_main resta con i soli conteggi grezzi; i dati normalizzati sono in norm_main
+set.seed(100)
+norm_main  <- normalise_sce(pbmc_main, method = "deconvolution")
+check_main <- norm_check(norm_main)
+summary(sizeFactors(norm_main))                    # devono essere tutti > 0
+cor(check_main$sf, check_main$lib_sf, method = "spearman")
+c(before = check_main$sd_before, after = check_main$sd_after)
+```
+
+```{r norm-second, cache=TRUE}
+if (run_second) {
+  set.seed(100)
+  norm_second  <- normalise_sce(pbmc_second, method = "deconvolution")
+  check_second <- norm_check(norm_second)
+  summary(sizeFactors(norm_second))
+  c(before = check_second$sd_before, after = check_second$sd_after)
+}
+```
+
+```{r fig-norm, fig.show="asis", fig.height=2.7, fig.width=8, out.width="95%", fig.cap=paste0("Normalisation of ", main_dataset, ". Left: scran against library size factors (log scale; the dashed line is the identity). Centre and right: RLE of 100 random cells, ordered by library size, before and after normalisation (genes detected in at least half of the cells).")}
+par(mfrow = c(1, 3), mar = c(4, 4, 2, 1))
+plot(check_main$lib_sf, check_main$sf, log = "xy", pch = 16, cex = 0.4,
+     col = "grey40", xlab = "Library size factor", ylab = "Scran size factors",
+     main = "Size factors")
+abline(0, 1, lty = 2, col = "red")
+# RLE plot (Lab 1) su 100 cellule, dalla library size piu' piccola alla piu' grande
+set.seed(100)
+idx <- sample(length(check_main$sf), 100)
+idx <- idx[order(check_main$lib_sf[idx])]
+for (w in c("before", "after")) {
+  boxplot(check_main[[w]][, idx], outline = FALSE, names = rep("", 100), xaxt = "n",
+          col = "turquoise", border = "grey40", medcol = "black", medlwd = 2,
+          whisklty = 1, staplelty = 0, ylim = c(-4, 4),
+          xlab = "Cells (by library size)", ylab = "RLE",
+          main = if (w == "before") "Before" else "After")
+  abline(h = 0, lty = 2, col = "red")
+}
+par(mfrow = c(1, 1))
+```
+
+In `r main_dataset`, the size factors range from `r signif(min(check_main$sf), 2)` to `r signif(max(check_main$sf), 2)`, so without normalisation the depth of the cells would differ by a factor of about `r round(max(check_main$sf) / min(check_main$sf))`. Deconvolution and library size factors are closely related (Spearman correlation `r round(cor(check_main$sf, check_main$lib_sf, method = "spearman"), 3)`), which indicates that most of the correction concerns sequencing depth; the deviations from the identity line may be due to a few highly expressed genes that differ between cell types, or to estimation error. Before normalisation the RLE increases with the library size, whereas afterwards the distributions are centred around zero: the standard deviation of the cell medians decreases from `r round(check_main$sd_before, 2)` to `r round(check_main$sd_after, 2)``r if (run_second) paste0(" (from ", round(check_second$sd_before, 2), " to ", round(check_second$sd_after, 2), " in ", second_dataset, ")")`. The variability that remains within each cell is expected, since single-cell counts are noisy and the cells belong to different types.
+
+## Exploratory analysis {#sec:exploratory}
+
+To describe the cell populations, and only for this purpose, we analyse the full normalised `r main_dataset` data with the pipeline of Labs 5-6 and annotate the cells with SingleR. This analysis is not used to assess reproducibility.
 
 ```{r reference, cache=TRUE}
-ref_main <- pbmc_main
-
-# Normalizzazione per deconvoluzione
-set.seed(100)
-cl <- quickCluster(ref_main)
-ref_main <- computeSumFactors(ref_main, clusters = cl)
-ref_main <- logNormCounts(ref_main)
+# Dati gia' normalizzati per deconvoluzione (sezione Normalisation)
+ref_main <- norm_main
 
 # Geni altamente variabili
 set.seed(1001)
@@ -346,14 +430,9 @@ do_split <- function(X, b, seed) {
 cluster_fold <- function(X_fold, seed = 1) {
   sce <- SingleCellExperiment(assays = list(counts = Matrix::t(X_fold)))  # [NUOVA] Matrix::t
   set.seed(seed)
-  # 1. Normalizzazione (Lab 5-6)
-  if (norm_method == "deconvolution") {
-    cl  <- quickCluster(sce)
-    sce <- computeSumFactors(sce, clusters = cl)
-  } else {
-    sizeFactors(sce) <- librarySizeFactors(sce)
-  }
-  sce <- logNormCounts(sce)
+  # 1. Normalizzazione: stessa funzione dei dati completi, ma con size factor
+  #    stimati solo su questo fold (i due fold non condividono informazione)
+  sce <- normalise_sce(sce, method = norm_method)
   # 2. Geni altamente variabili (Lab 6)
   dec <- modelGeneVarByPoisson(sce)
   hvg <- getTopHVGs(dec, prop = hvg_prop)
@@ -370,7 +449,7 @@ cluster_fold <- function(X_fold, seed = 1) {
 ```
 
 ```{r split-one, cache=TRUE}
-X_main <- Matrix::t(counts(pbmc_main))          # cellule x geni
+X_main <- Matrix::t(counts(pbmc_main))          # cellule x geni, conteggi GREZZI
 
 split_nb   <- do_split(X_main, b_main, seed = 1)   # NB count splitting
 split_pois <- do_split(X_main, NULL,   seed = 1)   # Poisson count splitting
@@ -495,7 +574,7 @@ ari_all <- rbind(exp_main$ari, if (run_second) exp_second$ari)
 ari_sum <- aggregate(ARI ~ dataset + method + K, data = ari_all,
                      FUN = function(x) c(mean = mean(x), sd = sd(x), median = median(x),
                                          min = min(x), max = max(x)))
-ari_sum <- do.call(data.frame, ari_sum)   # [NUOVA] do.call: da matrice a colonne
+ari_sum <- do.call(data.frame, ari_sum)   # do.call: da matrice a colonne
 ari_sum
 ```
 
@@ -564,6 +643,7 @@ Neufeld et al. (2023) showed in simulation that PCS fails to give independent fo
 - Neufeld, A., Popp, J., Gao, L. L., Battle, A. & Witten, D. (2023). Negative binomial count splitting for single-cell RNA sequencing data. *arXiv:2307.12985*.
 - Neufeld, A., Gao, L. L., Popp, J., Battle, A. & Witten, D. (2024). Inference after latent variable estimation for single-cell RNA sequencing data. *Biostatistics*, 25(1), 270--287.
 - Lun, A. T. L., McCarthy, D. J. & Marioni, J. C. (2016). A step-by-step workflow for low-level analysis of single-cell RNA-seq data with Bioconductor. *F1000Research*, 5, 2122.
+- Lun, A. T. L., Bach, K. & Marioni, J. C. (2016). Pooling across cells to normalize single-cell RNA sequencing data with many zero counts. *Genome Biology*, 17, 75.
 - Robinson, M. D., McCarthy, D. J. & Smyth, G. K. (2010). edgeR: a Bioconductor package for differential expression analysis of digital gene expression data. *Bioinformatics*, 26(1), 139--140.
 - Hubert, L. & Arabie, P. (1985). Comparing partitions. *Journal of Classification*, 2, 193--218.
 - Aran, D. et al. (2019). Reference-based analysis of lung single-cell sequencing reveals a transitional profibrotic macrophage. *Nature Immunology*, 20, 163--172.
@@ -572,3 +652,4 @@ Neufeld et al. (2023) showed in simulation that PCS fails to give independent fo
 # Versioni dei pacchetti (Lab 5): compare solo con report_mode = FALSE
 sessionInfo()
 ```
+
