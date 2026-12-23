@@ -15,13 +15,13 @@ geometry: margin=2.3cm
 # =====================================================================
 # IMPOSTAZIONI:
 # =====================================================================
-dev         <- TRUE   # TRUE = prova veloce | FALSE = analisi finale per il report
-report_mode <- TRUE   # TRUE = PDF del report | FALSE = PDF con codice (stile lab)
+dev         <- FALSE   # TRUE = prova veloce | FALSE = analisi finale per il report
+report_mode <- TRUE    
 
 main_dataset   <- "pbmc6k"   # dataset principale
 second_dataset <- "pbmc4k"   # dataset di confronto
-run_second     <- TRUE       # FALSE = salta pbmc4k (piu' veloce)
-epsilon        <- 0.5        # frazione di informazione nel fold 1 (split 50/50)
+run_second     <- TRUE       
+epsilon        <- 0.5        # split tra i due fold
 n_pcs          <- 10         # componenti principali usate dal k-means
 hvg_prop       <- 0.1        # top 10% geni altamente variabili
 min_cells_prop <- 0.01       # gene tenuto se > 0 in almeno l'1% delle cellule
@@ -37,7 +37,7 @@ if (dev) {
   n_dev_cells <- NA
   n_seeds     <- 10
   K_values    <- c(3, 4, 5, 6)
-  norm_method <- "deconvolution"   # Lab 5-6
+  norm_method <- "deconvolution"  
   n_sim_cells <- 2000
   n_sim_seeds <- 5
 }
@@ -49,8 +49,6 @@ knitr::opts_chunk$set(cache = FALSE, error = FALSE, message = FALSE,
                       results  = if (report_mode) "hide" else "markup",
                       fig.show = if (report_mode) "hide" else "asis",
                       fig.width = 7, fig.height = 4, out.width = "85%",
-                      # cache: cartelle separate per dev/finale, e cache
-                      # rifatta se cambia un'impostazione qui sopra
                       autodep = TRUE,
                       cache.path = if (dev) "cache_dev/" else "cache_final/",
                       cache.extra = list(main_dataset, second_dataset, run_second,
@@ -93,6 +91,8 @@ However, the Poisson version of this approach produces independent folds only if
 
 **Data.** We analyse two public PBMC datasets from 10x Genomics, available through the Bioconductor package `TENxPBMCData`: `r main_dataset` (main analysis) and `r second_dataset` (replication). The main dataset, `r main_dataset`, contains about 5,400 peripheral blood mononuclear cells from a single healthy donor; it was generated with the 10x Chromium v1 chemistry, sequenced on an Illumina NextSeq 500 and processed with Cell Ranger 1.1.0, with reads aligned to the hg19 reference genome. The replication dataset, `r second_dataset`, contains about 4,300 cells from a different healthy donor, generated with the Chromium v2 chemistry, sequenced on an Illumina HiSeq 4000 and processed with Cell Ranger 2.1, with reads aligned to GRCh38. The two datasets therefore differ in donor, chemistry and genome build, which makes the replication a more demanding test of reproducibility.
 
+FONTE?
+
 **Aim.** We ask:
 
 - how reproducible k-means clusters of PBMCs are under count splitting;
@@ -104,8 +104,7 @@ However, the Poisson version of this approach produces independent folds only if
 
 ## Pre-processing and quality control
 
-We started from the filtered matrices distributed in `TENxPBMCData`, from which empty droplets had already been removed. Low-quality cells were removed on the basis of three metrics: library size, number of detected genes and percentage of
-mitochondrial counts. A cell was discarded if they were outliers in the problematic direction, i.e. if their library size or number of detected genes was unusually low, or their mitochondrial percentage unusually high, compared with the median of all cells and with the typical variability around it. After removing these cells, we discarded the genes detected (i.e. with at least one count) in fewer than `r 100 * min_cells_prop`% of the remaining cells, since overdispersion cannot be estimated reliably for genes that are almost always  zero.
+We started from the filtered matrices distributed in `TENxPBMCData`, from which empty droplets had already been removed. Low-quality cells were removed on the basis of three metrics: library size, number of detected genes and percentage of mitochondrial counts. A cell was discarded if they were outliers in the problematic direction, i.e. if their library size or number of detected genes was unusually low, or their mitochondrial percentage unusually high, compared with the median of all cells and with the typical variability around it. After removing these cells, we discarded the genes detected (i.e. with at least one count) in fewer than `r 100 * min_cells_prop`% of the remaining cells, since overdispersion cannot be estimated reliably for genes that are almost always zero.
 
 ## Normalisation {#sec:normalisation}
 
@@ -119,9 +118,9 @@ The normalised values are used for feature selection, PCA, clustering and cell t
 
 We model the count of gene $j$ in cell $i$ as
 $$X_{ij} \sim \mathrm{NB}(\mu_{ij}, b_j), \qquad E(X_{ij}) = \mu_{ij}, \qquad \mathrm{Var}(X_{ij}) = \mu_{ij} + \frac{\mu_{ij}^2}{b_j},$$
-so that small $b_j$ means strong overdispersion and $b_j \to \infty$ recovers the Poisson model.2.2 Overdispersion 
+so that small $b_j$ means strong overdispersion and $b_j \to \infty$ recovers the Poisson model.
 
-We model the count of gene $j$ in cell $i$ as $X_{ij} \sim \text{NB}(\mu_{ij}, b_j)$, with $E(X_{ij}) = \mu_{ij}$ and $\text{Var}(X_{ij}) = \mu_{ij} + \frac{\mu_{ij}^2}{b_j}$, so that small $b_j$ means strong overdispersion and $b_j \to \infty$ recovers the Poisson model. Equivalently, $\phi_j = 1/b_j$ is the dispersion parameter used by `edgeR`, and the squared coefficient of variation decomposes as $\text{CV}^2 = 1/\mu_{ij} + \phi_j$: a Poisson (technical) term, which vanishes for highly expressed genes, plus a gene-specific extra-Poisson term, whose square root is the biological coefficient of variation (BCV).
+Equivalently, $\phi_j = 1/b_j$ is the dispersion parameter used by `edgeR`, and the squared coefficient of variation decomposes as $\text{CV}^2 = 1/\mu_{ij} + \phi_j$: a Poisson (technical) term, which vanishes for highly expressed genes, plus a gene-specific extra-Poisson term, whose square root is the biological coefficient of variation (BCV).
 
 We estimated $\phi_j$ with `edgeR` (`estimateDisp`). Since the dispersion is estimated conditionally on a model for the mean, the choice of the design matters: we used an intercept-only design with log library sizes as offsets, namely $\log \mu_{ij} = \log N_i + \beta_j$, because the cluster labels are unknown and including them would make $b_j$ depend on the very structure whose reproducibility we want to assess. TMM normalisation factors were not used, since ratio-based methods perform poorly with the excess of zeros of single-cell data. `estimateDisp` estimates a common dispersion and a mean-dispersion trend, and then shrinks the gene-wise estimates towards the trend by empirical Bayes, which stabilises the estimates for lowly expressed genes. 
 
@@ -129,22 +128,21 @@ The overdispersion is estimated once on the full data, before splitting, since i
 
 ## Count splitting
 
-Given Xij, NBCS draws
-$$\left(X^{(1)}_{ij}, X^{(2)}_{ij}\right) \mid X_{ij} \sim \mathrm{DirMult}\left(X_{ij};\ \varepsilon_1 b_j,\ \varepsilon_2 b_j\right), \qquad \varepsilon_1 + \varepsilon_2 = 1,$$
-that is, each count is split binomially with a probability drawn from a Beta(1bj,2bj) distribution, so that Xij(1)+Xij(2)=Xij. If the model is correct, Xij(1)NB(1ij,1bj) and Xij(2)NB(2ij,2bj) are **independent**.
+Given $X_{ij}$, NBCS draws
+$$\left(X^{(1)}{ij}, X^{(2)}{ij}\right) \mid X_{ij} \sim \mathrm{DirMult}\left(X_{ij};\ \varepsilon_1 b_j,\ \varepsilon_2 b_j\right), \qquad \varepsilon_1 + \varepsilon_2 = 1,$$
+that is, each count is split binomially with a probability drawn from a $\mathrm{Beta}(\varepsilon_1 b_j, \varepsilon_2 b_j)$ distribution, so that $X^{(1)}{ij} + X^{(2)}{ij} = X_{ij}$. If the model is correct, $X^{(1)}{ij} \sim \mathrm{NB}(\varepsilon_1 \mu{ij}, \varepsilon_1 b_j)$ and $X^{(2)}{ij} \sim \mathrm{NB}(\varepsilon_2 \mu{ij}, \varepsilon_2 b_j)$ are *independent*.
 
-PCS instead draws $X^{(1)}_{ij} \mid X_{ij} \sim \mathrm{Bin}(X_{ij}, \varepsilon_1)$, which gives independent folds only if the data are exactly Poisson. Writing the NB as a Gamma-Poisson mixture, $X_{ij} \mid \lambda_{ij} \sim \mathrm{Pois}(\lambda_{ij})$ with Var(ij)=ij2/bj, the two PCS folds are independent given ij but share it, so that
-
-CovXij(1),Xij(2)=12Var(ij)=12ij2bj>0.
+PCS instead draws $X^{(1)}{ij} \mid X{ij} \sim \mathrm{Bin}(X_{ij}, \varepsilon_1)$, which gives independent folds only if the data are exactly Poisson. Writing the NB as a Gamma-Poisson mixture, $X_{ij} \mid \lambda_{ij} \sim \mathrm{Pois}(\lambda_{ij})$ with $\mathrm{Var}(\lambda_{ij}) = \mu_{ij}^2/b_j$, the two PCS folds are independent given $\lambda_{ij}$ but share it, so that
+$$\mathrm{Cov}\left(X^{(1)}{ij}, X^{(2)}{ij}\right) = \varepsilon_1 \varepsilon_2 \,\mathrm{Var}(\lambda_{ij}) = \varepsilon_1 \varepsilon_2 \frac{\mu_{ij}^2}{b_j} > 0.$$
 The folds therefore share the extra-Poisson noise, and agreement between them can be spuriously high.
 
-NBCS is also sensitive to the value of bj used for splitting: under-estimating the overdispersion (bj>bj) leaves a positive correlation between the folds, PCS being the limit bj, whereas over-estimating it (bj<bj) induces a negative correlation.
+NBCS is in turn sensitive to the value of $b_j$ used for splitting: under-estimating the overdispersion ($\hat b_j > b_j$) leaves a positive correlation between the folds, PCS being the limit $\hat b_j \to \infty$, whereas over-estimating it ($\hat b_j < b_j$) induces a negative correlation.
 
-The splitting was performed with the R package `countsplit` (Neufeld et al., 2023), using 1=2=`repsilon` so that each fold receives, on average, half of the counts. We checked that the two folds add up exactly to the original matrix and that the first fold contains about half of the total counts.
+The splitting was performed with the R package countsplit (Neufeld et al., 2023), using $\varepsilon_1 = \varepsilon_2 = r epsilon$ so that each fold receives, on average, half of the counts. We checked that the two folds add up exactly to the original matrix and that the first fold contains about half of the total counts.
 
 ## Clustering within each fold
 
-Each fold was analysed with the standard Bioconductor workflow for scRNA-seq data used in the course laboratories (Lun et al., 2016), applied independently and from scratch, so that no step uses information from the other fold:
+Each fold was analysed with the standard Bioconductor workflow for scRNA-seq data (Lun et al., 2016), applied independently and from scratch, so that no step uses information from the other fold:
 
 1. **Normalisation.** The counts of the fold are log-normalised as in Section \ref{sec:normalisation}, with size factors estimated from that fold only, `r if (norm_method == "deconvolution") "by deconvolution" else "proportional to the library size (fast option, used in development mode)"`.
 2. **Feature selection.** We kept the top `r 100 * hvg_prop`% genes by biological variance, i.e. the variance left after removing the Poisson noise expected for UMI counts (`modelGeneVarByPoisson`).
@@ -261,10 +259,6 @@ Quality control removed `r sum(pbmc_main_qc$discard)` cells (`r round(100 * mean
 We normalise the filtered counts of each dataset by deconvolution and check the result.
 
 ```{r norm-functions, cache=TRUE}
-# Normalizzazione (Lab 6): size factor + trasformazione log2(x / s + 1).
-# La stessa funzione e' usata qui sui dati completi e, piu' avanti, dentro
-# ogni fold (cluster_fold). Aggiunge l'assay "logcounts" e NON modifica
-# l'assay "counts", che resta grezzo per edgeR e per il count splitting.
 normalise_sce <- function(sce, method) {
   if (method == "deconvolution") {
     cl  <- quickCluster(sce)                       # gruppi di cellule simili
@@ -343,7 +337,7 @@ To describe the cell populations, and only for this purpose, we analyse the full
 ```{r reference, cache=TRUE}
 ref_main <- pbmc_main #faccio una copia
 
-# Normalizzazione per deconvoluzione (Lab 5-6)
+# Normalizzazione per deconvoluzione
 set.seed(100)
 cl <- quickCluster(ref_main) #clustering rapido che mette insieme cellule simili
 ref_main <- computeSumFactors(ref_main, clusters = cl) #calcolo per ogni cellula il size factor
@@ -493,8 +487,6 @@ ari_one
 table(Fold1 = cl_nb1[, ncol(cl_nb1)], Fold2 = cl_nb2[, ncol(cl_nb2)])
 ```
 
-The two folds sum exactly to the original counts and the first fold contains a fraction `r round(frac_nb, 3)` of them (expected: `r epsilon`). With NBCS, the ARI between the partitions of the two folds is `r paste0(round(ari_one, 2), " (K = ", K_values, ")", collapse = ", ")`.
-
 The two folds sum exactly to the original counts and the first fold contains a fraction `r round(frac_nb, 3)` of them (expected: `r epsilon`). With NBCS, the ARI between the partitions of the two folds is `r paste0(round(ari_one, 2), " (K = ", K_values, ")", collapse = ", ")`: the agreement is high but decreases as $K$ grows,because of the overlap of T cell subsets seen in Figure 1. Whether these values reflect genuine structure is assessed below with a null simulation and repeated splits.
 
 ## Null simulation: does the splitting create spurious structure?
@@ -570,15 +562,139 @@ par(mfrow = c(1, 1))
 ```
 
 NBCS behaves as expected (Figure 3): the correlation between the folds is centred on zero (median `r round(null_cor$cor[null_cor$method == "NB"], 3)`) and the ARI is close to zero, namely `r paste0(round(null_ari$ARI[null_ari$method == "NB"], 3), " (K = ", null_ari$K[null_ari$method == "NB"], ")", collapse = ", ")`. PCS, instead, yields positively correlated folds (median correlation `r round(null_cor$cor[null_cor$method == "Poisson"], 2)`, close to 1 for some highly expressed genes) and partitions that agree well beyond chance, with ARI `r paste0(round(null_ari$ARI[null_ari$method == "Poisson"], 2), " (K = ", null_ari$K[null_ari$method == "Poisson"], ")", collapse = ", ")`, although the data contain no clusters. With overdispersed counts, PCS therefore makes noise look like reproducible structure, so that a high PCS agreement on real data cannot be taken at face value.
+
+
+## Differential expression after clustering
+ 
+Count splitting can also be used for inference after clustering: the clusters are estimated on the first fold and the genes that differ between them are tested on the second fold. We compare this approach with the naive one, in which clustering and testing use the same data (double dipping), first on data without clusters and then on `r main_dataset`.
+ 
+```{r de-functions, cache=TRUE}
+# [NOSTRA] Normalizzazione di una matrice (cellule x geni), stessa scelta
+# di cluster_fold(): restituisce un oggetto con i logcounts (Lab 5-6)
+norm_fold <- function(X_cxg, seed = 1) {
+  sce <- SingleCellExperiment(assays = list(counts = Matrix::t(X_cxg)))
+  set.seed(seed)
+  if (norm_method == "deconvolution") {
+    cl  <- quickCluster(sce)
+    sce <- computeSumFactors(sce, clusters = cl)
+  } else {
+    sizeFactors(sce) <- librarySizeFactors(sce)
+  }
+  logNormCounts(sce)
+}
+ 
+# [NOSTRA] Geni marcatori tra i cluster con findMarkers (Lab 6).
+# Restituisce tutti i p-value (geni x cluster) e il numero di geni
+# significativi (FDR <= 0.05) in almeno un cluster.
+de_test <- function(sce, groups) {
+  mk  <- findMarkers(sce, groups = factor(groups))                 # Lab 6
+  p   <- unlist(lapply(mk, function(m) m$p.value))
+  fdr <- sapply(mk, function(m) m[rownames(sce), "FDR"])           # geni x cluster
+  min_fdr <- apply(fdr, 1, function(x) suppressWarnings(min(x, na.rm = TRUE)))
+  names(min_fdr) <- rownames(sce)
+  list(p = p[!is.na(p)], n_de = sum(min_fdr <= 0.05), min_fdr = min_fdr)
+}
+# [NUOVO] FDR piu' piccolo, come testo per la tabella
+best_fdr <- function(res) {
+  x <- min(res$min_fdr)
+  if (x < 1e-300) "< 1e-300" else formatC(x, format = "e", digits = 0)
+}
+ 
+# Numero di cluster usato per i test (il K piu' grande dell'analisi)
+K_de  <- max(K_values)
+k_col <- paste0("K", K_de)
+```
+ 
+```{r de-null, cache=TRUE}
+# Dati senza cluster (stessa funzione della simulazione nulla)
+X_null <- simulate_null(pbmc_main, b_main, n_sim_cells, seed = 2001)
+ 
+# 1. Naive: clustering e test sugli STESSI dati (double dipping)
+cl_full  <- cluster_fold(X_null, seed = 1)[, k_col]
+de_naive <- de_test(norm_fold(X_null), cl_full)
+ 
+# 2. NBCS: clustering sul fold 1, test sul fold 2
+f_nb   <- do_split(X_null, b_main, seed = 1)
+de_nb  <- de_test(norm_fold(f_nb[[2]]), cluster_fold(f_nb[[1]], seed = 1)[, k_col])
+ 
+# 3. PCS: come sopra, ma con lo split Poisson
+f_po   <- do_split(X_null, NULL, seed = 1)
+de_po  <- de_test(norm_fold(f_po[[2]]), cluster_fold(f_po[[1]], seed = 1)[, k_col])
+ 
+de_null_tab <- data.frame(
+  Method = c("Naive (same data)", "NBCS (fold 1 / fold 2)", "PCS (fold 1 / fold 2)"),
+  `Genes with FDR <= 0.05` = c(de_naive$n_de, de_nb$n_de, de_po$n_de),
+  `% p-values < 0.05` = round(100 * c(mean(de_naive$p < 0.05), mean(de_nb$p < 0.05),
+                                     mean(de_po$p < 0.05)), 1),
+  `Smallest FDR` = c(best_fdr(de_naive), best_fdr(de_nb), best_fdr(de_po)),
+  check.names = FALSE)
+de_null_tab
+ 
+# [NUOVO] I 5 geni piu' significativi con l'approccio naive (dati SENZA cluster)
+top_false <- names(head(sort(de_naive$min_fdr), 5))
+top_false <- rowData(pbmc_main)[top_false, "Symbol_TENx"]
+top_false
+rm(f_nb, f_po)
+```
+ 
+```{r fig-de-null, fig.show="asis", fig.height=3.2, fig.width=8, fig.cap=paste0("Null simulation (no true clusters), K = ", K_de, ": distribution of the p-values of the tests between clusters. The dashed line is the uniform distribution.")}
+# Istogrammi dei p-value, come nei Lab 2 e 4
+par(mfrow = c(1, 3))
+hist(de_naive$p, breaks = 20, freq = FALSE, main = "Naive (same data)",
+     xlab = "p-value", col = "grey80")
+abline(h = 1, lty = 2)
+hist(de_nb$p, breaks = 20, freq = FALSE, main = "NBCS (fold 1 / fold 2)",
+     xlab = "p-value", col = "salmon")
+abline(h = 1, lty = 2)
+hist(de_po$p, breaks = 20, freq = FALSE, main = "PCS (fold 1 / fold 2)",
+     xlab = "p-value", col = "turquoise")
+abline(h = 1, lty = 2)
+par(mfrow = c(1, 1))
+```
+ 
+```{r de-real, cache=TRUE}
+# Dati reali: naive contro NBCS sullo stesso K
+cl_main_full <- cluster_fold(X_main, seed = 1)[, k_col]
+de_real_naive <- de_test(norm_fold(X_main), cl_main_full)
+de_real_nb    <- de_test(norm_fold(split_nb[[2]]), cl_nb1[, k_col])  # fold 1 -> fold 2
+ 
+# [NUOVO] Controllo: naive sul solo fold 1, cioe' con la stessa quantita' di
+# conteggi di NBCS. Separa il double dipping dalla perdita di potenza.
+de_real_half  <- de_test(norm_fold(split_nb[[1]]), cl_nb1[, k_col])
+ 
+de_real_tab <- data.frame(
+  Method = c("Naive (same data)", "Naive (fold 1 only)", "NBCS (fold 1 / fold 2)"),
+  `Genes with FDR <= 0.05` = c(de_real_naive$n_de, de_real_half$n_de, de_real_nb$n_de),
+  `% p-values < 0.05` = round(100 * c(mean(de_real_naive$p < 0.05),
+                                     mean(de_real_half$p < 0.05),
+                                     mean(de_real_nb$p < 0.05)), 1),
+  `Smallest FDR` = c(best_fdr(de_real_naive), best_fdr(de_real_half), best_fdr(de_real_nb)),
+  check.names = FALSE)
+de_real_tab
+```
+ 
+```{r tab-de, results="asis"}
+de_tab <- rbind(cbind(Data = "Null simulation", de_null_tab),
+                cbind(Data = main_dataset, de_real_tab))
+knitr::kable(de_tab, row.names = FALSE,
+             caption = paste0("Differential expression between clusters (K = ", K_de,
+                              "): number of genes significant in at least one cluster, ",
+                              "percentage of p-values below 0.05 and smallest FDR."))
+```
+ 
+**Data without clusters.** In the null simulation no gene differs between groups, so every significant gene is a false positive. The naive approach finds `r de_naive$n_de` of them, NBCS `r de_nb$n_de` and PCS `r de_po$n_de` (Table 2). The histograms of the three methods look similar (Figure 5), because the problem concerns few genes: k-means follows the most variable among the highly expressed genes, and it is mainly these genes that are then declared different. For these genes, however, the error is severe: the smallest FDR of the naive approach is `r best_fdr(de_naive)`, and the top genes are `r paste0("*", top_false, "*", collapse = ", ")`. Some of these genes, such as *LYZ* and *S100A9*, are typical monocyte markers, so an artefact of the clustering could easily be interpreted as a cell type. PCS does not solve the problem, because its two folds share the extra-Poisson noise of these same genes, whereas with NBCS the groups found in the first fold are not confirmed in the second. The excess of large p-values, present in all three, probably reflects the many genes with few counts and the way `findMarkers` combines the pairwise tests between clusters.
+ 
+**Real data.** In `r main_dataset`, the naive approach finds `r de_real_naive$n_de` significant genes and NBCS `r de_real_nb$n_de`. The difference should not be read as the number of false positives, since the second fold contains only half of the counts and the tests have less power. When the naive approach is applied to the first fold only, that is with the same amount of data as NBCS, it finds `r de_real_half$n_de` genes, a number close to that of NBCS. Most of the reduction is therefore due to the lower depth. This is expected, because here the clusters largely correspond to populations that really differ, and their differences are found again in the second fold. The advantage of NBCS is not a longer list of genes, but p-values that are not biased by the clustering step.
+ 
 ## Reproducibility on real data
-
+ 
 We now repeat the split `r n_seeds` times for both methods, first on `r main_dataset` and then on `r second_dataset`.
-
+ 
 ```{r splits-main, cache=TRUE}
 exp_main <- run_splits(X_main, b_main, seeds = seq_len(n_seeds), label = main_dataset)
 head(exp_main$ari)
 ```
-
+ 
 ```{r splits-second, cache=TRUE}
 if (run_second) {
   od_second  <- estimate_b(pbmc_second)
@@ -589,7 +705,7 @@ if (run_second) {
   median(1 / b_second)
 }
 ```
-
+ 
 ```{r ari-summary}
 ari_all <- rbind(exp_main$ari, if (run_second) exp_second$ari)
 ari_sum <- aggregate(ARI ~ dataset + method + K, data = ari_all,
@@ -597,8 +713,22 @@ ari_sum <- aggregate(ARI ~ dataset + method + K, data = ari_all,
                                          min = min(x), max = max(x)))
 ari_sum <- do.call(data.frame, ari_sum)   # do.call: da matrice a colonne
 ari_sum
+ 
+# [NUOVO] Funzioni per i numeri nel testo: si aggiornano da soli
+nb  <- ari_sum[ari_sum$method == "NB", ]
+poi <- ari_sum[ari_sum$method == "Poisson", ]
+# elenco "media (K = ...)" per un dataset e un metodo
+ari_txt <- function(tab, ds) {
+  tab <- tab[tab$dataset == ds, ]
+  tab <- tab[order(tab$K), ]
+  paste0(sprintf("%.2f", tab$ARI.mean), " (K = ", tab$K, ")", collapse = ", ")
+}
+# in quante combinazioni dataset x K la media PCS supera la media NBCS
+both     <- merge(nb, poi, by = c("dataset", "K"), suffixes = c(".nb", ".poi"))
+pcs_gain <- both$ARI.mean.poi - both$ARI.mean.nb
+c(vinte = sum(pcs_gain > 0), totale = length(pcs_gain))
 ```
-
+ 
 ```{r fig-ari, fig.show="asis", fig.height=3.8, fig.width=8, fig.cap=paste0("ARI between the two folds as a function of K (mean $\\pm$ 1 SD over ", n_seeds, " splits; points are individual splits).")}
 # ggplot2 ; geom_errorbar e facet_wrap
 ggplot(ari_all, aes(K, ARI, colour = method)) +
@@ -610,35 +740,97 @@ ggplot(ari_all, aes(K, ARI, colour = method)) +
   facet_wrap(~ dataset) + scale_x_continuous(breaks = K_values) +
   labs(y = "ARI (fold 1 vs fold 2)", colour = NULL) + theme_bw()
 ```
-
+ 
 ```{r tab-ari, results="asis"}
 tab_ari <- ari_sum[order(ari_sum$dataset, ari_sum$method, ari_sum$K), ]
 names(tab_ari) <- c("Dataset", "Method", "K", "Mean", "SD", "Median", "Min", "Max")
 knitr::kable(tab_ari, digits = 3, row.names = FALSE,
              caption = paste("Summary of the ARI over", n_seeds, "random splits."))
 ```
-
-[TODO: comment on (i) the overall level of the ARI, (ii) PCS versus NBCS, keeping in mind that a higher PCS value is not "better" but possibly optimistic (see the null simulation), (iii) the trend with $K$, (iv) the variability across seeds, (v) consistency between the two datasets.]
-
+ 
+**Overall level.** With NBCS, the mean ARI is `r ari_txt(nb, main_dataset)` in `r main_dataset``r if (run_second) paste0(" and ", ari_txt(nb, second_dataset), " in ", second_dataset)` (Figure 6, Table 3). These values are far above those of the null simulation, where the NBCS ARI was close to zero, so the clusters reflect structure that is present in both folds and not only noise. The agreement is however not perfect, and part of the partition changes with the split.
+ 
+**PCS versus NBCS.** The mean ARI is higher with PCS than with NBCS in `r sum(pcs_gain > 0)` of the `r length(pcs_gain)` combinations of dataset and $K$, by `r sprintf("%.2f", mean(pcs_gain))` on average. This does not mean that PCS gives better clusters: the clustering pipeline is the same, and only the splitting changes. In the null simulation PCS produced a clearly positive ARI without any true cluster, because its folds share the extra-Poisson noise, so its values on real data are probably optimistic. The difference should not be read as the exact size of this bias, since NBCS may in turn be slightly conservative if the intercept-only model over-estimates the overdispersion.
+ 
+**Trend with $K$.** The agreement is highest for $K = 3$ and $K = 4$, which give very similar values, and decreases for larger $K$. With $K = 4$ the clusters correspond to four main groups (T cells, NK and cytotoxic T cells, B cells, myeloid cells); with $K = 3$, B cells are instead grouped with most T cells. What matters is not the number of clusters itself, but whether the additional ones correspond to separated populations. In `r second_dataset` the fifth cluster separates NK cells from cytotoxic T cells and the ARI changes little, whereas in `r main_dataset` it divides the T cells and the ARI drops. With $K = 6$ the monocytes are also divided, in both datasets, and the agreement decreases further.
+ 
+**Variability across splits.** The standard deviation of the NBCS ARI over the `r n_seeds` splits is between `r sprintf("%.3f", min(nb$ARI.sd))` and `r sprintf("%.3f", max(nb$ARI.sd))`, smaller than the differences between methods and between small and large $K$. The conclusions therefore do not depend on a single favourable split. The variability is slightly larger for $K \geq 5$. It describes only the random split, not the sampling of the cells.
+ 
+**Consistency between datasets.** `r second_dataset`, which differs in donor, chemistry and genome build, leads to the same conclusions: PCS above NBCS, high agreement up to $K = 4$ and lower agreement for $K = 6$. The ARI is however higher in `r second_dataset`, especially for $K \geq 5$. A possible reason is its greater sequencing depth (median of `r round(median(Matrix::colSums(counts(pbmc_second))))` counts per cell, against `r round(median(Matrix::colSums(counts(pbmc_main))))` in `r main_dataset`), which leaves more information in each fold.
+ 
 ## Which clusters are reproducible?
-
+ 
 ```{r confusion}
 k_col <- paste0("K", max(K_values))
 cl    <- exp_main$clusters$NB                  # NB, primo seed
-table(Fold1 = cl$fold1[, k_col], Fold2 = cl$fold2[, k_col])       # Lab 6
-table(CellType = ref_main$celltype, Fold1 = cl$fold1[, k_col])
+f1 <- cl$fold1[, k_col]
+f2 <- cl$fold2[, k_col]
+table(Fold1 = f1, Fold2 = f2)                                     # Lab 6
+table(CellType = ref_main$celltype, Fold1 = f1)
+ 
+# [NUOVO] Stabilita' di ogni cluster del fold 1: indice di Jaccard con il
+# cluster piu' simile del fold 2 = cellule in comune / cellule in almeno uno
+# dei due. 1 = stesso cluster nei due fold; valori bassi = si divide o si fonde.
+tab12 <- unclass(table(f1, f2))
+jac   <- tab12 / (outer(rowSums(tab12), colSums(tab12), "+") - tab12)
+tab_type <- unclass(table(f1, ref_main$celltype))
+stab <- data.frame(cluster = rownames(tab12),
+                   cells   = rowSums(tab12),
+                   type    = colnames(tab_type)[apply(tab_type, 1, which.max)],
+                   pct     = 100 * apply(tab_type, 1, max) / rowSums(tab12),
+                   match   = colnames(tab12)[apply(jac, 1, which.max)],
+                   jaccard = apply(jac, 1, max))
+stab <- stab[order(-stab$jaccard), ]
+stab
+jac_txt <- function(type)      # Jaccard dei cluster di un tipo, per il testo
+  paste(sprintf("%.2f", stab$jaccard[stab$type %in% type]), collapse = " and ")
+ 
+# [NUOVO] Percentuale di cellule che restano nella stessa linea (T/NK, B,
+# mieloide) nei due fold: ogni cluster prende la linea del suo tipo prevalente
+lineage <- function(type) ifelse(type == "B cells", "B",
+  ifelse(type %in% c("Monocytes", "Dendritic cells"), "Myeloid", "T/NK"))
+main_type <- function(f) {
+  tt <- unclass(table(f, ref_main$celltype))
+  colnames(tt)[apply(tt, 1, which.max)][match(f, rownames(tt))]
+}
+same_lineage <- 100 * mean(lineage(main_type(f1)) == lineage(main_type(f2)))
+same_lineage
+ 
+# [NUOVO] Marcatori medi per cluster, per interpretare le divisioni.
+# Monociti: CD14 (classici), FCGR3A = CD16 (non classici).
+# Linfociti T: CCR7 e LEF1 (naive), GZMK e CCL5 (memoria/effettori).
+markers <- c("CD14", "FCGR3A", "CCR7", "LEF1", "GZMK", "CCL5", "GNLY", "MS4A1")
+idx_m   <- match(markers, rowData(ref_main)$Symbol_TENx)
+mk <- sapply(split(seq_along(f1), f1), function(i)
+        Matrix::rowMeans(logcounts(ref_main)[idx_m, i]))
+rownames(mk) <- markers
+round(mk, 2)
 ```
-
-```{r fig-confusion, fig.show="hold", out.width="49%", fig.height=4.5, fig.width=4.5, fig.cap=paste0("NBCS, first split, K = ", max(K_values), ". Left: contingency table between the clusters of the two folds. Right: fold-1 clusters against SingleR cell types (log10(n+1) scale).")}
+ 
+```{r fig-confusion, fig.show="hold", out.width="49%", fig.height=4.5, fig.width=4.5, fig.cap=paste0("NBCS, first split, K = ", max(K_values), ". Left: contingency table between the clusters of the two folds (fold-2 clusters reordered to follow the fold-1 clusters, since the labels are arbitrary). Right: fold-1 clusters against SingleR cell types (log10(n+1) scale).")}
 # Heatmap della tabella di contingenza, come nel Lab 6
-pheatmap(log10(table(Fold1 = cl$fold1[, k_col], Fold2 = cl$fold2[, k_col]) + 1),
+pheatmap(log10(tab12[, order(apply(jac, 2, which.max))] + 1),
          cluster_rows = FALSE, cluster_cols = FALSE, main = "Fold 1 vs Fold 2")
-pheatmap(log10(table(ref_main$celltype, cl$fold1[, k_col]) + 1),
+pheatmap(log10(table(ref_main$celltype, f1) + 1),
          cluster_rows = FALSE, cluster_cols = FALSE,
          main = "Cell type vs fold-1 cluster")
 ```
-
-[TODO: which clusters are stable, and which split or merge between folds? Do the unstable clusters correspond to similar cell types (e.g. CD4 vs CD8 T cells)?]
+ 
+```{r tab-stab, results="asis"}
+knitr::kable(stab, digits = c(0, 0, 0, 0, 0, 2), row.names = FALSE,
+             col.names = c("Fold-1 cluster", "Cells", "Main cell type", "% main type",
+                           "Best match (fold 2)", "Jaccard"),
+             caption = paste0("Stability of the fold-1 clusters (NBCS, first split, K = ",
+                              max(K_values), "). Jaccard index: cells shared with the best-matching fold-2 cluster, divided by the cells in either of the two."))
+```
+ 
+To see where the two folds disagree, we match each cluster of the first fold with the most similar cluster of the second, using the Jaccard index (Figure 7, Table 4). For $K = `r max(K_values)`$ the disagreement is almost entirely within the main lineages: `r round(same_lineage)`% of the cells are assigned to the same lineage (T/NK, B or myeloid) in both folds.
+ 
+**Stable clusters.** The B-cell cluster is the most reproducible (Jaccard `r jac_txt("B cells")`) and contains almost only B cells. The NK cluster is also recovered in both folds (`r jac_txt("NK cells")`), but its boundary with cytotoxic T cells is less sharp.
+ 
+**Unstable clusters.** Monocytes are divided into two clusters in both folds, but many cells change side (Jaccard `r jac_txt("Monocytes")`). The two clusters differ in the expression of *CD14* and *FCGR3A* (CD16), which suggests classical and non-classical monocytes. T cells are also divided into two clusters (`r jac_txt(c("CD4+ T cells", "CD8+ T cells", "T cells"))`), and cells move between them from one fold to the other.
+ 
+**CD4+ versus CD8+ T cells.** The unstable clusters do correspond to similar cell types, but the division is not the one between CD4+ and CD8+ T cells: both T-cell clusters contain both types. One has higher expression of *CCR7* and *LEF1* (naive cells), the other of *GZMK* and *CCL5* (memory and effector cells), so the clusters seem to follow the activation state. In both lineages the cells probably vary gradually between two states, and k-means has to place a boundary where there is no clear gap: the position of this boundary depends on the noise of each fold. The broad populations are therefore reproducible, whereas their subdivisions should be interpreted with caution.
 
 # Conclusions
 
